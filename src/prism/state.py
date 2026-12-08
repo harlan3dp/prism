@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any, TypeGuard
 
 
 class Lifecycle(StrEnum):
@@ -103,3 +104,45 @@ def active_conditions(snapshot: PrinterSnapshot) -> frozenset[State]:
 def primary_state(conditions: frozenset[State]) -> State:
     """Pick a single default theme state from a set of concurrent conditions."""
     return next((state for state in PRIORITY if state in conditions), State.IDLE)
+
+
+def is_temperature(value: object) -> TypeGuard[int | float]:
+    return type(value) in (int, float) and -273.15 <= value <= 2000
+
+
+def read_print_progress(status: dict[str, dict[str, Any]]) -> float | None:
+    value = status.get("virtual_sdcard", {}).get("progress")
+    return float(value) if type(value) in (float, int) and 0 <= value <= 1 else None
+
+
+PRINT_START_OBJECT = "gcode_macro PRISM_PRINT_START_DONE"
+
+
+def read_print_start_sequence(status: dict[str, dict[str, Any]]) -> int | None:
+    value = status.get(PRINT_START_OBJECT, {}).get("sequence")
+    return value if type(value) is int and value >= 0 else None
+
+
+def to_snapshot(cache: dict[str, dict[str, Any]], heater_names: list[str]) -> PrinterSnapshot:
+    raw_job = cache.get("print_stats", {}).get("state")
+    try:
+        job = Job(raw_job)
+    except ValueError:
+        job = None
+
+    heating = False
+    cooling = False
+    for name in heater_names:
+        fields = cache.get(name, {})
+        current, target = fields.get("temperature"), fields.get("target")
+        if is_temperature(current) and is_temperature(target):
+            heating |= target > 0 and target - current >= 2
+            cooling |= target == 0 and current >= 45
+    return PrinterSnapshot(
+        Lifecycle.READY,
+        job=job,
+        heating=heating,
+        cooling=cooling,
+        progress=read_print_progress(cache),
+        print_start_sequence=read_print_start_sequence(cache),
+    )

@@ -9,13 +9,13 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from math import isfinite
 from random import uniform
-from typing import Any, TypeGuard
+from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import InvalidStatus, InvalidURI, WebSocketException
 
 from prism.layout import Layout
-from prism.state import Job, Lifecycle, PrinterSnapshot
+from prism.state import PRINT_START_OBJECT, Lifecycle, PrinterSnapshot, to_snapshot
 
 LOGGER = logging.getLogger(__name__)
 LIFECYCLE_EVENTS = {
@@ -97,48 +97,6 @@ def merge_status(cache: dict[str, dict[str, Any]], delta: dict[str, Any]) -> Non
     for name, fields in delta.items():
         if isinstance(fields, dict):
             cache.setdefault(name, {}).update(fields)
-
-
-def is_temperature(value: object) -> TypeGuard[int | float]:
-    return type(value) in (int, float) and -273.15 <= value <= 2000
-
-
-def read_print_progress(status: dict[str, dict[str, Any]]) -> float | None:
-    value = status.get("virtual_sdcard", {}).get("progress")
-    return float(value) if type(value) in (float, int) and 0 <= value <= 1 else None
-
-
-PRINT_START_OBJECT = "gcode_macro PRISM_PRINT_START_DONE"
-
-
-def read_print_start_sequence(status: dict[str, dict[str, Any]]) -> int | None:
-    value = status.get(PRINT_START_OBJECT, {}).get("sequence")
-    return value if type(value) is int and value >= 0 else None
-
-
-def to_snapshot(cache: dict[str, dict[str, Any]], heater_names: list[str]) -> PrinterSnapshot:
-    raw_job = cache.get("print_stats", {}).get("state")
-    try:
-        job = Job(raw_job)
-    except ValueError:
-        job = None
-
-    heating = False
-    cooling = False
-    for name in heater_names:
-        fields = cache.get(name, {})
-        current, target = fields.get("temperature"), fields.get("target")
-        if is_temperature(current) and is_temperature(target):
-            heating |= target > 0 and target - current >= 2
-            cooling |= target == 0 and current >= 45
-    return PrinterSnapshot(
-        Lifecycle.READY,
-        job=job,
-        heating=heating,
-        cooling=cooling,
-        progress=read_print_progress(cache),
-        print_start_sequence=read_print_start_sequence(cache),
-    )
 
 
 async def list_printer_objects(rpc: JsonRpc) -> set[str]:

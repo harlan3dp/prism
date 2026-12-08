@@ -8,7 +8,7 @@ from time import monotonic
 from prism.klipper_led import read_rgbw
 from prism.layout import DeviceKind, Layout
 from prism.simulator import hex_colour
-from prism.state import Lifecycle, active_conditions, primary_state
+from prism.state import Lifecycle, State, active_conditions, primary_state, to_snapshot
 
 DEFAULT_HEATERS = ("extruder", "heater_bed")
 
@@ -86,7 +86,6 @@ class Observer:
             list_printer_objects,
             query_status,
             read_lifecycle,
-            to_snapshot,
         )
 
         headers = {"X-Api-Key": api_key} if api_key else None
@@ -109,6 +108,7 @@ class Observer:
                                 available = await list_printer_objects(rpc)
                             fields = {
                                 "print_stats": ["state"],
+                                "prism_led": ["state", "conditions", "fault"],
                                 "virtual_sdcard": ["progress"],
                                 **{name: ["temperature", "target"] for name in DEFAULT_HEATERS},
                                 **{
@@ -140,10 +140,22 @@ class Observer:
                                 conditions = active_conditions(
                                     to_snapshot(status, list(DEFAULT_HEATERS))
                                 )
-                                self._publish(
-                                    self._payload(
-                                        primary_state(conditions), sorted(conditions), status, True
+                                state = primary_state(conditions)
+                                native = status.get("prism_led", {})
+                                native_conditions = native.get("conditions")
+                                if (
+                                    native.get("fault") is None
+                                    and native.get("state") in State.__members__.values()
+                                    and isinstance(native_conditions, list)
+                                    and all(
+                                        value in State.__members__.values()
+                                        for value in native_conditions
                                     )
+                                ):
+                                    state = native["state"]
+                                    conditions = native_conditions
+                                self._publish(
+                                    self._payload(state, sorted(conditions), status, True)
                                 )
                         rpc.notifications.clear()
                         await asyncio.sleep(interval)
