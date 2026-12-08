@@ -14,7 +14,7 @@ from prism.klipper_led import plan_led_commands
 from prism.layout import Layout, LayoutError, load_layout
 from prism.simulator import DEFAULT_LAYOUT, DEMO, SCENES, TerminalLEDs, render_zones, simulate
 from prism.state import PrinterSnapshot, State, active_conditions, primary_state
-from prism.theme import zone_effect
+from prism.theme import job_zone_effect, zone_effect
 
 
 def _progress_fraction(value: str) -> float:
@@ -61,6 +61,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     for preview in (simulator, planner):
         preview.add_argument(
+            "--animate", action="store_true", help="preview configured pause and error effects"
+        )
+        preview.add_argument(
             "--progress",
             type=_progress_fraction,
             metavar="PERCENT",
@@ -88,8 +91,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     driver.add_argument(
         "--apply", action="store_true", help="send the planned commands to Klipper"
     )
+    driver.add_argument(
+        "--effects", type=Path, help="load saved web effects for the selected layout"
+    )
     driver.add_argument("--once", action="store_true", help="process the current state and exit")
-    driver.add_argument("--animate", action="store_true", help="play pulse effects in real time")
+    driver.add_argument("--animate", action="store_true", help="play configured job effects")
     driver.add_argument(
         "--trial-seconds", type=float, help="apply for a limited time, then restore saved colours"
     )
@@ -126,12 +132,20 @@ def main(argv: Sequence[str] | None = None) -> None:
 
                 logging.basicConfig(level=logging.WARNING, format="%(message)s")
                 layout = selected_layout(load_layout(args.layout), args.device)
+                overrides = None
+                if args.effects:
+                    from prism.profiles import read_profiles
+
+                    overrides = read_profiles(args.effects).get(args.layout.stem, {})
+                    if not overrides:
+                        raise LayoutError(f"No saved effects found for {args.layout.stem!r}")
                 output = AutomaticOutput(
                     layout,
                     args.url,
                     args.apply,
                     report=lambda message: print(message, flush=True),
                     api_key=os.environ.get("PRISM_MOONRAKER_API_KEY"),
+                    overrides=overrides,
                 )
                 asyncio.run(
                     drive_leds(
@@ -141,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         animate=args.animate,
                     )
                 )
-        except (LayoutError, MoonrakerError) as error:
+        except (ValueError, OSError, MoonrakerError) as error:
             parser.exit(1, f"{error}\n")
         except KeyboardInterrupt:
             if args.command == "test-led":
@@ -153,7 +167,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             layout = load_layout(args.layout)
             snapshot = _preview_snapshot(args.scene, args.progress)
             state = primary_state(active_conditions(snapshot))
-            effects = {zone.name: zone_effect(state, zone.name) for zone in layout.zones}
+            effects = {
+                zone.name: job_zone_effect(state, zone)
+                if args.animate
+                else zone_effect(state, zone.name)
+                for zone in layout.zones
+            }
             frames = render_zones(
                 layout,
                 effects,
@@ -178,6 +197,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             play=args.play,
             layout=layout,
             show_devices=args.view == "devices",
+            animate=args.animate,
         )
     )
 

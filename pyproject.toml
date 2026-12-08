@@ -28,3 +28,6 @@ line-length = 99
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[tool.setuptools.package-data]
+prism = ["web_assets/*"]

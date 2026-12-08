@@ -100,7 +100,30 @@ prism drive-leds --url ws://PRINTER_IP:7125/websocket \
 
 The default is a read-only preview using the current job and pixel colours. Omit `--once` to follow state changes. Add `--apply` to send updates to the explicitly selected devices. Use full NeoPixel object names and reserve those chains for Prism while applying automatic output.
 
-Automatic lighting uses steady colours by default. Add `--animate` in continuous or timed trial mode to play the four-second pause and print-error pulses. Idle, printing and progress zones keep their normal behaviour. Prism samples animation frames every half second using monotonic time and skips missed samples when output is slow. [Klipper LED commands](https://www.klipper3d.org/G-Codes.html#led)
+Automatic lighting uses steady colours by default. Add `--animate` in continuous or timed trial mode to play pause and print-error effects. Each zone defaults to a four-second pulse in both states. Idle, printing and progress zones keep their normal behaviour. Prism samples animation frames every half second using monotonic time and skips missed samples when output is slow. [Klipper LED commands](https://www.klipper3d.org/G-Codes.html#led)
+
+### Choose effects for each zone
+
+Add optional tables to your layout. Replace `chamber` with the name of an existing zone.
+
+```toml
+[zones.chamber.animations.paused]
+pattern = "scanner"
+speed = 2.0
+brightness = 0.5
+
+[zones.chamber.animations.error]
+pattern = "solid"
+brightness = 0.75
+```
+
+- `pattern` accepts `pulse`, `solid`, or `scanner`. The scanner sweeps in the zone's configured pixel order and stays lit on a one-pixel zone.
+- `speed` is a multiplier from `0.25` to `2.0`, defaulting to `1.0`. At normal speed, a pulse takes four seconds and the scanner moves one pixel per second. A solid effect holds steady.
+- `brightness` scales the state's colour from `0.0` (off) to `1.0` (full theme brightness, the default).
+
+Use `prism simulate --layout path/to/layout.toml --scene paused --scene error --animate --no-colour` to preview these settings at the same frame interval as automatic lighting. Use `plan-leds --animate` to inspect the first frame's commands offline.
+
+### Apply automatic lighting
 
 Finished and cancelled jobs return to the idle colour. Before using dedicated white, Prism checks the layout's colour order against Klipper's active configuration and checks it again after reconnecting. Prism checks for fresh ready and job status before each write, skips unchanged pixels and sends at most four commands in each batch, with at least half a second between batches. If a job or Klipper availability changes mid-frame, Prism drops the remaining commands. A failed write stops the controller. In continuous mode, Ctrl+C stops further updates and leaves the current LED colour in place.
 
@@ -112,6 +135,10 @@ prism drive-leds --url ws://PRINTER_IP:7125/websocket \
 ```
 
 When the timer expires or you press Ctrl+C, Prism stops submitting lighting updates and waits for any in-flight LED batch to finish before restoring the saved RGBW values. Moonraker can hold a G-code request behind a running print-start macro, so Prism allows up to 120 seconds per batch for acknowledgement. Prism preserves colours that were changed elsewhere. If an unacknowledged update may still be queued or Klipper is unavailable, Prism reports which restoration could not be verified. [Moonraker G-code API](https://moonraker.readthedocs.io/en/stable/external_api/printer/#run-a-gcode-command)
+
+## Install on the printer host
+
+The [deployment guide](deploy/README.md) covers the Raspberry Pi virtual environment, a read-only systemd service, and optional Moonraker updates.
 
 ## Develop
 

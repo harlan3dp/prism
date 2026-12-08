@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>Prism · LED dashboard</title>
+  <link rel="stylesheet" href="/app.css"><script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <header class="top"><div class="shell topline">
+    <a href="/" class="brand"><span class="mark" aria-hidden="true">◈</span> PRISM</a>
+    <nav aria-label="Prism"><a href="/" aria-current="page">Dashboard</a><a href="/edit">Lighting editor</a></nav>
+  </div></header>
+  <main class="shell">
+    <div class="intro">
+      <p class="eyebrow">PRINTER / OUTPUT</p><h1>LED dashboard</h1>
+      <p id="description">Waiting for the local status feed.</p>
+    </div>
+    <section class="preview" aria-labelledby="dashboard-title">
+      <div class="preview-head">
+        <div><p class="eyebrow" id="layout">PRINTER LAYOUT</p><h2 id="dashboard-title">Current LEDs</h2></div>
+        <span class="tag" id="source">CONNECTING</span>
+      </div>
+      <div class="status"><span id="state" class="state">Loading…</span><span id="conditions"></span></div>
+      <p id="notice" class="hint" role="status" hidden></p>
+      <div id="rows" class="rows"></div>
+      <p class="hint"><span class="legend" aria-hidden="true"></span> Outlined pixels have no current reading. Tooltips show the reported white-channel level where available.</p>
+    </section>
+    <p><a class="text-link" href="/edit">Open the lighting editor →</a></p>
+  </main>
+</body>
+</html>

@@ -9,7 +9,8 @@ pytest.importorskip("websockets")
 from websockets.asyncio.server import serve
 
 from prism.automatic import AutomaticOutput, drive_leds, selected_layout
-from prism.layout import Device, Layout, Zone
+from prism.effects import Pattern
+from prism.layout import Animation, Device, Layout, Zone
 from prism.moonraker import MoonrakerError
 
 DAYLIGHT = "neopixel daylight"
@@ -513,15 +514,18 @@ def test_progress_subscription_updates_only_at_the_next_brightness_step(monkeypa
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("finish", ["resume", "trial"])
+@pytest.mark.parametrize("finish", ["resume", "trial", "configured_trial"])
 def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> None:
-    monkeypatch.setattr("prism.automatic.ANIMATION_INTERVAL", 0.07)
-    monkeypatch.setattr("prism.automatic.ANIMATION_TIME_SCALE", 1.0)
-    monkeypatch.setattr("prism.automatic.BATCH_INTERVAL", 0.025)
+    configured = finish == "configured_trial"
+    if not configured:
+        monkeypatch.setattr("prism.automatic.ANIMATION_INTERVAL", 0.07)
+        monkeypatch.setattr("prism.theme.JOB_ANIMATION_SPEED", 1.0)
+        monkeypatch.setattr("prism.automatic.BATCH_INTERVAL", 0.025)
 
     async def run() -> None:
         job = "paused"
-        value = [0, 0, 0, 0]
+        saved = [[0.1, 0.2, 0.3, 0.4]] * 3 if configured else [[0, 0, 0, 0]]
+        colours = saved.copy()
         events = asyncio.Queue()
         reports = asyncio.Queue()
         writes = asyncio.Queue()
@@ -529,7 +533,7 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
         output_connections = 0
 
         async def peer(socket) -> None:
-            nonlocal value, output_connections
+            nonlocal output_connections
 
             async def reply(request, result):
                 await socket.send(
@@ -558,7 +562,7 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
                 if request["method"] == "printer.objects.query":
                     fields = request["params"]["objects"]
                     status = {
-                        DAYLIGHT: {"color_data": [value]},
+                        DAYLIGHT: {"color_data": colours},
                         "print_stats": {"state": job},
                         "webhooks": {"state": "ready"},
                     }
@@ -566,17 +570,41 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
                     continue
 
                 assert request["method"] == "printer.gcode.script"
-                command = request["params"]["script"]
-                tokens = dict(token.split("=", 1) for token in command.split()[1:])
-                assert tokens["LED"] == "daylight"
-                value = [
-                    float(tokens.get(channel, 0)) for channel in ("RED", "GREEN", "BLUE", "WHITE")
-                ]
+                commands = request["params"]["script"].splitlines()
+                assert 1 <= len(commands) <= 4
+                for command in commands:
+                    tokens = dict(token.split("=", 1) for token in command.split()[1:])
+                    assert tokens["LED"] == "daylight"
+                    value = [
+                        float(tokens.get(channel, 0))
+                        for channel in ("RED", "GREEN", "BLUE", "WHITE")
+                    ]
+                    if "INDEX" in tokens:
+                        colours[int(tokens["INDEX"]) - 1] = value
+                    else:
+                        colours[:] = [value] * len(colours)
                 dispatch_times.append(asyncio.get_running_loop().time())
-                writes.put_nowait((connection_id, value))
+                writes.put_nowait((connection_id, colours.copy()))
                 await reply(request, "ok")
 
-        layout = Layout((Device(DAYLIGHT, 1),), (Zone("chamber", ((DAYLIGHT, 1),)),))
+        zones = (Zone("chamber", ((DAYLIGHT, 1),)),)
+        if configured:
+            solid_error = Animation(Pattern.SOLID, brightness=0.5)
+            zones = (
+                Zone(
+                    "logo",
+                    ((DAYLIGHT, 1),),
+                    paused_animation=Animation(Pattern.SOLID, brightness=0.5),
+                    error_animation=solid_error,
+                ),
+                Zone(
+                    "chamber",
+                    ((DAYLIGHT, 3), (DAYLIGHT, 2)),
+                    paused_animation=Animation(Pattern.SCANNER, speed=2),
+                    error_animation=solid_error,
+                ),
+            )
+        layout = Layout((Device(DAYLIGHT, len(colours)),), zones)
         async with serve(peer, "127.0.0.1", 0) as server, asyncio.timeout(5):
             port = server.sockets[0].getsockname()[1]
             output = AutomaticOutput(
@@ -586,22 +614,45 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
                 reports.put_nowait,
                 None,
             )
-            duration = 0.4 if finish == "trial" else None
+            duration = {"trial": 0.4, "configured_trial": 1.9}.get(finish)
             driver = asyncio.create_task(drive_leds(output, animate=True, trial_seconds=duration))
             try:
-                assert await reports.get() == "paused: 1 LED commands applied"
+                assert (
+                    await reports.get() == f"paused: {3 if configured else 1} LED commands applied"
+                )
                 first_connection, first_frame = await writes.get()
                 second_connection, second_frame = await writes.get()
                 assert first_connection == second_connection == 1
                 assert first_frame != second_frame
-                assert second_frame[0] < first_frame[0]
+                if configured:
+                    solid = [0.5, 0.31, 0.06, 0]
+                    lit = [1, 0.62, 0.12, 0]
+                    off = [0, 0, 0, 0]
+                    assert first_frame == [solid, off, lit]
+                    assert second_frame == [solid, lit, off]
+                    job = "error"
+                    events.put_nowait(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notify_status_update",
+                            "params": [{"print_stats": {"state": job}}, 1],
+                        }
+                    )
+                    assert await reports.get() == "error: 1 LED commands applied"
+                    assert await writes.get() == (2, [[0.5, 0.06, 0.07, 0]] * 3)
+                else:
+                    assert second_frame[0][0] < first_frame[0][0]
 
-                if finish == "trial":
+                if duration is not None:
                     await driver
                     assert await reports.get() == (
-                        "Trial ended. Restored 1 pixel and preserved 0 external changes."
+                        f"Trial ended. Restored {3 if configured else 1} "
+                        f"{'pixels' if configured else 'pixel'} and preserved 0 external changes."
                     )
-                    assert value == [0, 0, 0, 0]
+                    assert colours == saved
+                    if configured:
+                        assert await writes.get() == (3, saved)
+                        assert writes.empty()
                 else:
                     job = "printing"
                     events.put_nowait(
@@ -612,18 +663,20 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
                         }
                     )
                     assert await reports.get() == "printing: 1 LED commands applied"
-                    assert await writes.get() == (2, [1, 1, 1, 0])
+                    assert await writes.get() == (2, [[1, 1, 1, 0]])
                     await asyncio.sleep(0.22)
                     assert writes.empty()
-                assert output_connections == 2
+                assert output_connections == (3 if configured else 2)
             finally:
                 driver.cancel()
                 with suppress(asyncio.CancelledError):
                     await driver
                 events.put_nowait(None)
 
+        minimum_gap = 0.49 if configured else 0.022
         assert all(
-            later - earlier >= 0.022 for earlier, later in zip(dispatch_times, dispatch_times[1:])
+            later - earlier >= minimum_gap
+            for earlier, later in zip(dispatch_times, dispatch_times[1:])
         )
 
     asyncio.run(run())

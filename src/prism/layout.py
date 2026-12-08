@@ -9,7 +9,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
-from prism.effects import RGB, Frame
+from prism.effects import RGB, Frame, Pattern
 
 PixelAddress = tuple[str, int]
 
@@ -29,11 +29,20 @@ class Device:
 
 
 @dataclass(frozen=True, slots=True)
+class Animation:
+    pattern: Pattern = Pattern.PULSE
+    speed: float = 1.0
+    brightness: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
 class Zone:
     name: str
     pixels: tuple[PixelAddress, ...]
     prefer_white: bool = False
     progress_bar: bool = False
+    paused_animation: Animation = Animation()
+    error_animation: Animation = Animation()
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,13 +128,17 @@ def parse_layout(data: dict[str, Any]) -> Layout:
         path = f"zones.{name}"
         if not name.strip():
             raise LayoutError("zone names must not be empty")
-        zone = _table(raw_zone, path, {"segments", "prefer_white", "progress_bar"})
+        zone = _table(raw_zone, path, {"segments", "prefer_white", "progress_bar", "animations"})
         prefer_white = zone.get("prefer_white", False)
         if type(prefer_white) is not bool:
             raise LayoutError(f"{path}.prefer_white must be a boolean")
         progress_bar = zone.get("progress_bar", False)
         if type(progress_bar) is not bool:
             raise LayoutError(f"{path}.progress_bar must be a boolean")
+        animations_path = f"{path}.animations"
+        animations = _table(zone.get("animations", {}), animations_path, {"paused", "error"})
+        paused = _parse_animation(animations.get("paused", {}), f"{animations_path}.paused")
+        error = _parse_animation(animations.get("error", {}), f"{animations_path}.error")
         segments = zone.get("segments")
         if not isinstance(segments, list) or not segments:
             raise LayoutError(f"{path}.segments must contain at least one segment")
@@ -155,9 +168,24 @@ def parse_layout(data: dict[str, Any]) -> Layout:
                         )
                     owners[address] = name
                     addresses.append(address)
-        zones.append(Zone(name, tuple(addresses), prefer_white, progress_bar))
+        zones.append(Zone(name, tuple(addresses), prefer_white, progress_bar, paused, error))
 
     return Layout(tuple(devices.values()), tuple(zones))
+
+
+def _parse_animation(value: object, path: str) -> Animation:
+    animation = _table(value, path, {"pattern", "speed", "brightness"})
+    try:
+        pattern = Pattern(animation.get("pattern", Pattern.PULSE))
+    except ValueError as error:
+        raise LayoutError(f"{path}.pattern must be 'solid', 'pulse' or 'scanner'") from error
+    speed = animation.get("speed", 1.0)
+    if type(speed) not in (int, float) or not 0.25 <= speed <= 2:
+        raise LayoutError(f"{path}.speed must be a number from 0.25 to 2")
+    brightness = animation.get("brightness", 1.0)
+    if type(brightness) not in (int, float) or not 0 <= brightness <= 1:
+        raise LayoutError(f"{path}.brightness must be a number from 0 to 1")
+    return Animation(pattern, float(speed), float(brightness))
 
 
 def _table(value: object, path: str, fields: set[str] | None = None) -> dict[str, Any]:

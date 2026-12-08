@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from math import ceil
 from typing import TextIO
 
 from prism.effects import RGB, SCANNER_STEP_SECONDS, Effect, Frame, Pattern, progress_frame, render
@@ -16,7 +17,7 @@ from prism.state import (
     active_conditions,
     primary_state,
 )
-from prism.theme import zone_effect
+from prism.theme import JOB_ANIMATION_INTERVAL, JOB_ANIMATION_STATES, job_zone_effect, zone_effect
 
 READY = Lifecycle.READY
 SCENES = {
@@ -109,6 +110,7 @@ async def simulate(
     play: bool,
     layout: Layout = DEFAULT_LAYOUT,
     show_devices: bool = False,
+    animate: bool = False,
 ) -> None:
     """Show a few frames per scene and a full round trip for scanner effects."""
     for snapshot in snapshots:
@@ -116,7 +118,13 @@ async def simulate(
         state = primary_state(conditions)
         labels = ", ".join(sorted(conditions))
         print(f"{state} (conditions: {labels})", file=output.stream)
-        effects = {zone.name: zone_effect(state, zone.name) for zone in layout.zones}
+        job_preview = animate and state in JOB_ANIMATION_STATES
+        effects = {
+            zone.name: job_zone_effect(state, zone)
+            if job_preview
+            else zone_effect(state, zone.name)
+            for zone in layout.zones
+        }
         progress = (snapshot.progress or 0.0) if state is State.PRINTING else None
         patterns = {
             zone.name: "progress"
@@ -124,12 +132,23 @@ async def simulate(
             else effects[zone.name].pattern
             for zone in layout.zones
         }
-        scanner_sizes = [
-            len(zone.pixels) for zone in layout.zones if patterns[zone.name] is Pattern.SCANNER
-        ]
-        sample_count = max(4, 2 * max(scanner_sizes, default=0) - 1)
+        interval = JOB_ANIMATION_INTERVAL if job_preview else FRAME_INTERVAL
+        duration = 3 * interval
+        for zone in layout.zones:
+            effect = effects[zone.name]
+            if effect.pattern is Pattern.SCANNER and effect.is_animated(len(zone.pixels)):
+                duration = max(
+                    duration, 2 * (len(zone.pixels) - 1) * SCANNER_STEP_SECONDS / effect.speed
+                )
+            elif (
+                job_preview
+                and effect.pattern is Pattern.PULSE
+                and effect.is_animated(len(zone.pixels))
+            ):
+                duration = max(duration, 1 / effect.speed)
+        sample_count = ceil(duration / interval) + 1
         for sample in range(sample_count):
-            elapsed = sample * FRAME_INTERVAL
+            elapsed = sample * interval
             frames = render_zones(layout, effects, elapsed, progress=progress)
             if show_devices:
                 routed = layout.route(frames)
@@ -148,4 +167,4 @@ async def simulate(
             else:
                 output.show(elapsed, frames, patterns)
             if play:
-                await asyncio.sleep(FRAME_INTERVAL)
+                await asyncio.sleep(interval)

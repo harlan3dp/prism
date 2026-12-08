@@ -35,21 +35,24 @@ class Pattern(StrEnum):
 class Effect:
     pattern: Pattern
     colour: RGB
+    speed: float = 1.0
+    brightness: float = 1.0
+
+    def is_animated(self, pixel_count: int) -> bool:
+        return self.brightness > 0 and (
+            self.pattern is Pattern.PULSE or (self.pattern is Pattern.SCANNER and pixel_count > 1)
+        )
 
 
 def render(effect: Effect, pixel_count: int, elapsed: float) -> Frame:
     """Sample an effect at the given elapsed time in seconds."""
-    if effect.pattern is Pattern.SCANNER:
-        return scanner_frame(effect.colour, pixel_count, elapsed, SCANNER_STEP_SECONDS)
-
-    colour = effect.colour
+    red, green, blue = effect.colour
+    brightness = effect.brightness
     if effect.pattern is Pattern.PULSE:
-        brightness = 0.2 + 0.8 * (1 + cos(tau * elapsed)) / 2
-        colour = (
-            round(colour[0] * brightness),
-            round(colour[1] * brightness),
-            round(colour[2] * brightness),
-        )
+        brightness *= 0.2 + 0.8 * (1 + cos(tau * elapsed * effect.speed)) / 2
+    colour = (round(red * brightness), round(green * brightness), round(blue * brightness))
+    if effect.pattern is Pattern.SCANNER:
+        return scanner_frame(colour, pixel_count, elapsed, SCANNER_STEP_SECONDS / effect.speed)
     return (colour,) * pixel_count
 
 

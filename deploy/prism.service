@@ -1,0 +1,16 @@
+[Unit]
+Description=Prism printer lighting
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=pi
+EnvironmentFile=-/home/pi/.config/prism/moonraker.env
+ExecStart=/home/pi/.local/share/prism/venv/bin/prism drive-leds --url ws://127.0.0.1:7125/websocket --layout /home/pi/.config/prism/voron-v2.4.toml --device "neopixel disco"
+NoNewPrivileges=true
+Restart=on-abnormal
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

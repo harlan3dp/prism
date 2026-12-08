@@ -134,3 +134,48 @@ def test_progress_45_percent_shows_four_full_pixels_and_a_half_pixel(tmp_path, c
     assert commands[4] == (
         "SET_LED LED=bar INDEX=5 RED=0.50 GREEN=0.50 BLUE=0.50 TRANSMIT=0 SYNC=0"
     )
+
+
+def test_preview_resolves_each_zone_animation_and_keeps_default_timing(tmp_path, capsys) -> None:
+    layout = tmp_path / "animation.toml"
+    layout.write_text(
+        """
+        [devices."neopixel strip"]
+        pixel_count = 5
+
+        [[zones.logo.segments]]
+        device = "neopixel strip"
+        pixels = [1]
+
+        [zones.logo.animations.paused]
+        pattern = "solid"
+        brightness = 0.5
+
+        [[zones.chamber.segments]]
+        device = "neopixel strip"
+        pixels = ["5-3"]
+
+        [zones.chamber.animations.paused]
+        pattern = "scanner"
+        speed = 2
+
+        [zones.chamber.animations.error]
+        speed = 0.5
+        brightness = 0.5
+        """,
+        encoding="utf-8",
+    )
+    args = ["--layout", str(layout)]
+    main(["simulate", *args, "--animate", "--scene", "paused", "--scene", "error", "--no-colour"])
+    preview = capsys.readouterr().out
+    assert "0.50s  logo [solid] #804E0F  |  chamber [scanner] #000000 #FF9D1E #000000" in preview
+    assert "2.00s  logo [solid] #804E0F  |  chamber [scanner] #FF9D1E #000000 #000000" in preview
+    assert "2.00s  logo [pulse] #330608  |  chamber [pulse] #4D090B #4D090B #4D090B" in preview
+
+    main(["simulate", *args, "--scene", "paused", "--no-colour"])
+    assert "0.50s  logo [pulse] #331F06" in capsys.readouterr().out
+
+    main(["plan-leds", *args, "--animate", "--scene", "paused"])
+    commands = capsys.readouterr().out.splitlines()
+    assert "INDEX=1 RED=0.50 GREEN=0.31 BLUE=0.06" in commands[0]
+    assert "INDEX=5 RED=1.00 GREEN=0.62 BLUE=0.12" in commands[-1]

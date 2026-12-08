@@ -10,7 +10,7 @@ from typing import Any
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
-from prism.effects import Pattern, progress_levels
+from prism.effects import progress_levels
 from prism.klipper_led import (
     OutputValue,
     format_output,
@@ -29,14 +29,14 @@ from prism.moonraker import (
     read_print_progress,
     watch_printer,
 )
+from prism.profiles import EffectMap, resolve_effect
 from prism.simulator import render_zones
 from prism.state import Job, Lifecycle, PrinterSnapshot, State
-from prism.theme import zone_effect
+from prism.theme import JOB_ANIMATION_INTERVAL
 
 MAX_COMMANDS_PER_BATCH = 4
 BATCH_INTERVAL = 0.5
-ANIMATION_INTERVAL = 0.5
-ANIMATION_TIME_SCALE = 0.25
+ANIMATION_INTERVAL = JOB_ANIMATION_INTERVAL
 LED_ACK_TIMEOUT = 120
 PWM_VERIFY_TIMEOUT = 5
 STATUS_FIELDS = {"webhooks": ["state"], "print_stats": ["state"]}
@@ -109,12 +109,16 @@ def steady_batches(
     status: dict[str, dict[str, Any]],
     *,
     progress: float | None = None,
-    elapsed: float = 0.0,
+    elapsed: float | None = None,
+    overrides: EffectMap | None = None,
 ) -> Iterator[Batch]:
     """Diff the next colour against Klipper, batching changed pixels per device."""
-    effects = {zone.name: zone_effect(state, zone.name) for zone in layout.zones}
+    effects = {
+        zone.name: resolve_effect(state, zone, overrides, animate=elapsed is not None)
+        for zone in layout.zones
+    }
     progress = (progress or 0.0) if state is State.PRINTING else None
-    routed = output_frame(layout, render_zones(layout, effects, elapsed, progress=progress))
+    routed = output_frame(layout, render_zones(layout, effects, elapsed or 0.0, progress=progress))
     for device in layout.devices:
         current_colours = _device_values(device, status)
         changes = []
@@ -226,6 +230,7 @@ class AutomaticOutput:
     apply: bool
     report: Callable[[str], None]
     api_key: str | None
+    overrides: EffectMap | None = None
     next_batch: float = field(default=0.0, init=False)
     outputs_validated: bool = field(default=False, init=False)
 
@@ -248,7 +253,7 @@ class AutomaticOutput:
         trial: TrialLog | None = None,
         *,
         progress: float | None = None,
-        elapsed: float = 0.0,
+        elapsed: float | None = None,
         report_frame: bool = True,
         writer: JsonRpc | None = None,
     ) -> bool:
@@ -264,7 +269,7 @@ class AutomaticOutput:
         state: State,
         trial: TrialLog | None,
         progress: float | None,
-        elapsed: float,
+        elapsed: float | None,
         report_frame: bool,
     ) -> bool:
         expected = _frame_key(self.layout, state, progress)
@@ -282,7 +287,14 @@ class AutomaticOutput:
                 return False
             self.outputs_validated = True
         batches = tuple(
-            steady_batches(self.layout, state, status, progress=progress, elapsed=elapsed)
+            steady_batches(
+                self.layout,
+                state,
+                status,
+                progress=progress,
+                elapsed=elapsed,
+                overrides=self.overrides,
+            )
         )
         commands = sum(len(batch.commands) for batch in batches)
         if not self.apply:
@@ -532,12 +544,16 @@ async def _drive_leds(
         aclosing(
             watch_printer(output.url, output.api_key, include_progress=include_progress)
         ) as snapshots,
-        aclosing(_lighting_frames(snapshots, output.layout, animate)) as frames,
+        aclosing(_lighting_frames(snapshots, output.layout, animate, output.overrides)) as frames,
         AsyncExitStack() as writers,
     ):
         async for snapshot, elapsed, tick in frames:
             state = _job_state(snapshot)
-            animated = animate and state is not None and _has_animation(output.layout, state)
+            animated = (
+                animate
+                and state is not None
+                and _has_animation(output.layout, state, output.overrides)
+            )
             if not animated and writer is not None:
                 await writers.aclose()
                 writer = None
@@ -576,20 +592,23 @@ def _job_state(snapshot: PrinterSnapshot) -> State | None:
     return JOB_COLOURS.get(snapshot.job) if snapshot.lifecycle is Lifecycle.READY else None
 
 
-def _has_animation(layout: Layout, state: State) -> bool:
+def _has_animation(layout: Layout, state: State, overrides: EffectMap | None = None) -> bool:
     return any(
-        zone_effect(state, zone.name).pattern is not Pattern.SOLID
+        resolve_effect(state, zone, overrides).is_animated(len(zone.pixels))
         for zone in layout.zones
         if not (state is State.PRINTING and zone.progress_bar)
     )
 
 
 async def _lighting_frames(
-    snapshots: AsyncIterator[PrinterSnapshot], layout: Layout, animate: bool
-) -> AsyncIterator[tuple[PrinterSnapshot, float, bool]]:
+    snapshots: AsyncIterator[PrinterSnapshot],
+    layout: Layout,
+    animate: bool,
+    overrides: EffectMap | None = None,
+) -> AsyncIterator[tuple[PrinterSnapshot, float | None, bool]]:
     if not animate:
         async for snapshot in snapshots:
-            yield snapshot, 0.0, False
+            yield snapshot, None, False
         return
 
     loop = asyncio.get_running_loop()
@@ -614,14 +633,14 @@ async def _lighting_frames(
                     started = now
                     next_tick = (
                         now + ANIMATION_INTERVAL
-                        if state is not None and _has_animation(layout, state)
+                        if state is not None and _has_animation(layout, state, overrides)
                         else None
                     )
-                yield current, (now - started) * ANIMATION_TIME_SCALE, False
+                yield current, now - started, False
             elif current is not None:
                 # Skip missed ticks. A slow write never queues a backlog of frames.
                 next_tick = now + ANIMATION_INTERVAL
-                yield current, (now - started) * ANIMATION_TIME_SCALE, True
+                yield current, now - started, True
     finally:
         reader.cancel()
         await asyncio.gather(reader, return_exceptions=True)

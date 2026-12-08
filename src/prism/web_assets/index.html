@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Prism · Lighting lab</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top"><div class="shell topline">
+    <a href="/" class="brand"><span class="mark" aria-hidden="true">◈</span> PRISM</a>
+    <nav aria-label="Prism"><a href="/">Dashboard</a><a href="/edit" aria-current="page">Lighting editor</a></nav>
+  </div></header>
+  <main class="shell">
+    <div class="intro">
+      <p class="eyebrow">KLIPPER LIGHTING / PREVIEW</p>
+      <h1>Lighting lab</h1>
+      <p>Set an effect for each printer state and zone. Preview changes here before saving.</p>
+    </div>
+    <section class="controls" aria-label="Simulation controls">
+      <label>LED layout <select id="layout" disabled></select></label>
+      <label>Printer scene <select id="scene" disabled></select></label>
+      <label>Print progress <output id="value" for="progress">50%</output>
+        <input id="progress" type="range" min="0" max="100" value="50" disabled>
+      </label>
+      <button id="play" type="button" disabled>Play animation</button>
+    </section>
+    <section class="preview editor" aria-labelledby="editor-title">
+      <div class="preview-head"><div><p class="eyebrow">STATE SETTINGS · SIMULATION</p>
+        <h2 id="editor-title">Edit lighting</h2></div><span class="tag" id="effect-status">DEFAULT</span></div>
+      <fieldset id="effect-fields" disabled>
+        <legend class="sr-only">Selected zone effect</legend>
+        <div class="effect-grid">
+          <label>Zone <select id="zone"></select></label>
+          <label>Colour <input id="colour" type="color" value="#ffffff"></label>
+          <label>Pattern <select id="pattern"></select></label>
+          <label>Speed <input id="speed" type="number" min="0.05" max="2" step="any" value="1"></label>
+          <label>Brightness <output id="brightness-value" for="brightness">100%</output>
+            <input id="brightness" type="range" min="0" max="100" value="100"></label>
+        </div>
+        <div class="effect-actions"><button id="save" type="button">Save effect</button>
+          <button id="reset" type="button">Reset to default</button></div>
+      </fieldset>
+      <p id="edit-notice" class="hint" role="status">Saved effects stay on this computer. The web interface never sends LED commands.</p>
+    </section>
+    <p id="error" class="error" role="status" hidden></p>
+    <section class="preview" aria-labelledby="preview-title">
+      <div class="preview-head">
+        <div><p class="eyebrow">RENDERED OUTPUT</p><h2 id="preview-title">LED preview</h2></div>
+        <label class="view">View <select id="view">
+          <option value="devices">Physical devices</option>
+          <option value="zones">Lighting zones</option>
+        </select></label>
+      </div>
+      <div class="status"><span id="state" class="state">Loading…</span><span id="conditions"></span></div>
+      <div id="rows" class="rows"></div>
+      <p class="hint"><span class="legend" aria-hidden="true"></span> Outlined pixels aren’t assigned to a zone. Hover over a pixel for its value.</p>
+    </section>
+  </main>
+</body>
+</html>

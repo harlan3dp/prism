@@ -58,3 +58,34 @@ def test_layout_rejects_invalid_assignments(segment, message: str) -> None:
     }
     with pytest.raises(LayoutError, match=message):
         parse_layout(data)
+
+
+@pytest.mark.parametrize(
+    ("animations", "field"),
+    [
+        ([], ""),
+        ({"printing": {}}, ""),
+        ({"paused": "pulse"}, "paused"),
+        ({"paused": {"pattern": "blink"}}, "paused.pattern"),
+        ({"paused": {"speed": True}}, "paused.speed"),
+        ({"paused": {"speed": 0}}, "paused.speed"),
+        ({"paused": {"speed": 2.1}}, "paused.speed"),
+        ({"error": {"brightness": float("nan")}}, "error.brightness"),
+        ({"error": {"brightness": 1.1}}, "error.brightness"),
+        ({"error": {"speed": float("inf")}}, "error.speed"),
+    ],
+)
+def test_layout_rejects_invalid_animations(animations, field: str) -> None:
+    data = {
+        "devices": {"strip": {"pixel_count": 1}},
+        "zones": {
+            "logo": {
+                "segments": [{"device": "strip", "pixels": [1]}],
+                "animations": animations,
+            }
+        },
+    }
+    with pytest.raises(
+        LayoutError, match=rf"zones\.logo\.animations{'.' + field if field else ''}"
+    ):
+        parse_layout(data)

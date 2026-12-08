@@ -1,10 +1,14 @@
 """Built-in effects for the simulated toolhead and chamber zones."""
 
 from prism.effects import Effect, Pattern
+from prism.layout import Zone
 from prism.state import State
 
 SOLID = Pattern.SOLID
 PULSE = Pattern.PULSE
+JOB_ANIMATION_STATES = (State.PAUSED, State.ERROR)
+JOB_ANIMATION_INTERVAL = 0.5
+JOB_ANIMATION_SPEED = 0.25
 
 THEME = {
     State.DISCONNECTED: Effect(SOLID, (0, 0, 0)),
@@ -34,3 +38,17 @@ def zone_effect(state: State, zone: str) -> Effect:
     elif state is State.HEATING and zone == "logo":
         return Effect(SOLID, (204, 89, 0))
     return THEME[state]
+
+
+def job_zone_effect(state: State, zone: Zone) -> Effect:
+    """Resolve the configured effect for an animated job frame."""
+    effect = zone_effect(state, zone.name)
+    if state not in JOB_ANIMATION_STATES:
+        return effect
+    animation = zone.paused_animation if state is State.PAUSED else zone.error_animation
+    return Effect(
+        animation.pattern,
+        effect.colour,
+        JOB_ANIMATION_SPEED * animation.speed,
+        animation.brightness,
+    )
