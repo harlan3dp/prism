@@ -92,9 +92,12 @@ place. Query `objects/query` for `prism_led` and the NeoPixel object's
 
 The reactor detects job state and progress from Klipper's print objects,
 heating and cooling from heater targets and temperatures, and homing and
-probing from Klipper events. While virtual SD reports an active print and a
-heater is at least 2 °C below its target, Prism can show the heating effect.
-This includes heater waits in `PRINT_START`. Klipper's standard QGL
+probing from Klipper events. A heater at least 2 °C below its target can show
+the heating effect during `PRINT_START`. For an active print, Prism gives
+printing priority once Klipper reports positive print duration or Prism
+observes a fresh `PRISM_PRINT_START_DONE` signal. That priority persists
+through pause and resume. Manual heating while idle still uses the heating
+effect. Klipper's standard QGL
 publishes whether adjustment has been applied. Its probe moves emit the
 shared homing events, so Prism shows the homing effect during those moves.
 The live endpoint works independently of the activity label. [Klipper status reference](https://www.klipper3d.org/Status_Reference.html)

@@ -8,9 +8,18 @@ from pathlib import Path
 
 from prism.klipper_led import RGBW, neopixel_target, output_frame, read_rgbw
 from prism.layout import DeviceKind, load_layout
+from prism.print_start import ACTIVE_JOBS, PrintStartHandoff
 from prism.profiles import read_profiles, resolve_effect
 from prism.simulator import render_zones
-from prism.state import Activity, Lifecycle, State, active_conditions, primary_state, to_snapshot
+from prism.state import (
+    PRINT_START_OBJECT,
+    Activity,
+    Lifecycle,
+    State,
+    active_conditions,
+    primary_state,
+    to_snapshot,
+)
 
 ENDPOINT = "prism/led"
 MAX_DEVICES = 8
@@ -76,6 +85,8 @@ class PrismLED:
         self.homing_moves = set()
         self.status_objects = {}
         self.heater_names = []
+        self.start_handoff = PrintStartHandoff()
+        self.print_started = False
         self.state = State.STARTUP
         self.conditions = {State.STARTUP}
         self.fault = None
@@ -141,7 +152,13 @@ class PrismLED:
             heaters = self.printer.lookup_object("heaters", None)
             if heaters is not None:
                 self.heater_names = heaters.get_status(now)["available_heaters"]
-            for name in ("print_stats", "virtual_sdcard", "toolhead", *self.heater_names):
+            for name in (
+                "print_stats",
+                "virtual_sdcard",
+                "toolhead",
+                PRINT_START_OBJECT,
+                *self.heater_names,
+            ):
                 obj = self.printer.lookup_object(name, None)
                 if obj is not None:
                     self.status_objects[name] = obj
@@ -165,6 +182,8 @@ class PrismLED:
         self.pending.clear()
         self.hold_until.clear()
         self.homing_moves.clear()
+        self.start_handoff = PrintStartHandoff()
+        self.print_started = False
         self.reactor.update_timer(self.timer, self.reactor.NEVER)
 
     def _disable(self, error):
@@ -253,8 +272,19 @@ class PrismLED:
             snapshot = replace(snapshot, activity=Activity.HOMING)
         self.conditions = active_conditions(snapshot)
         state = primary_state(self.conditions)
-        # Virtual SD reports printing before PRINT_START finishes its heater waits.
-        if state is State.PRINTING and snapshot.heating:
+        # Klipper starts the print clock at extrusion. The explicit handoff may come earlier.
+        handed_off = self.start_handoff.observe(snapshot)
+        duration = status.get("print_stats", {}).get("print_duration")
+        has_print_time = type(duration) in (int, float) and isfinite(duration)
+        self.print_started = snapshot.job in ACTIVE_JOBS and (
+            self.print_started or handed_off or (has_print_time and duration > 0)
+        )
+        if (
+            state is State.PRINTING
+            and snapshot.heating
+            and has_print_time
+            and not self.print_started
+        ):
             state = State.HEATING
         if state != self.state:
             self.state = state

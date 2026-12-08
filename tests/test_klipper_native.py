@@ -116,11 +116,14 @@ class Printer:
         self.state = "startup"
         self.motion_buffer = 0.0
         self.job = "standby"
+        self.print_duration = 0.0
         self.heater = dict(temperature=20, target=0)
         self.objects = {
             DEVICE: strip,
             "webhooks": SimpleNamespace(register_endpoint=self.endpoints.__setitem__),
-            "print_stats": SimpleNamespace(get_status=lambda _: {"state": self.job}),
+            "print_stats": SimpleNamespace(
+                get_status=lambda _: {"state": self.job, "print_duration": self.print_duration}
+            ),
             "heaters": SimpleNamespace(get_status=lambda _: {"available_heaters": ["heater_bed"]}),
             "heater_bed": SimpleNamespace(get_status=lambda _: self.heater),
             "toolhead": SimpleNamespace(
@@ -471,6 +474,44 @@ def test_heating_colours_follow_targets_without_a_macro_signal(layout_file, job)
     printer.reactor.run_timer()
     assert extension.get_status(0)["state"] == ("idle" if job == "standby" else "printing")
     assert strip.calls[-1] == initial
+
+
+@pytest.mark.parametrize("completion", ["print_duration", "macro"])
+def test_printing_keeps_priority_after_startup(layout_file, completion):
+    printer = Printer(NeoPixel())
+    handoff = {"sequence": 7}
+    if completion == "macro":
+        from prism.state import PRINT_START_OBJECT
+
+        printer.objects[PRINT_START_OBJECT] = SimpleNamespace(get_status=lambda _: handoff)
+    extension = load_extension(Config(printer, layout=str(layout_file)), NeoPixel)
+    printer.ready()
+    printer.reactor.run_timer()
+    printer.job = "printing"
+    printer.heater.update(temperature=97, target=100)
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "heating"
+
+    if completion == "macro":
+        handoff["sequence"] += 1
+    else:
+        printer.print_duration = 1.0
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "printing"
+
+    printer.job = "paused"
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "paused"
+    printer.job = "printing"
+    printer.print_duration = 0.0
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "printing"
+
+    printer.job = "complete"
+    printer.reactor.run_timer()
+    printer.job = "printing"
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "heating"
 
 
 def test_home_rails_events_keep_homing_active_between_endstop_moves(layout_file):
