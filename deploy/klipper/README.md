@@ -55,7 +55,9 @@ colour order must match Klipper. If you configure an effects file, Prism reads
 the profile keyed by the layout filename stem at startup. A Klipper restart
 loads edits saved in the existing web editor. The web dashboard's existing
 `--observe` mode shows the reported colours and native state when the extra is
-healthy. Restart Klipper after editing its configuration.
+healthy. After installing Prism into Klipper's virtual environment for the first
+time, run `sudo systemctl restart klipper` while idle so Python loads the editable
+install. Subsequent configuration edits can use Klipper's `RESTART` command.
 
 ## Live API
 
@@ -128,7 +130,16 @@ repeat while `PRINT_START`, a heater wait, homing and QGL run under their
 normal printer procedures. Confirm that the visible update occurs during
 each operation. Check Klipper's logs and, for CAN setups, compare transport
 errors and retransmits with the idle baseline before enabling animations.
-No physical printer tests have been performed for this implementation.
+
+### V0 bench results
+
+On the V0's 20-pixel `neopixel daylight` chain, Klipper reported a dim single-pixel
+update followed by exact restoration of all 20 saved RGBW values. With a
+daylight-only layout, setting the bed target to 40 °C from the printer controls
+changed native Prism's state from idle to heating and produced an orange frame.
+Turning the heater off returned the state and colours to idle. These checks
+used Klipper `v0.13.0-650-gca8230d50-dirty`. Native lighting during
+`PRINT_START`, motion, homing and QGL still needs hardware verification.
 
 To return to the G-code backend, remove or comment out `[prism_led]`,
 restart Klipper while the printer is idle, and re-enable the existing Prism
