@@ -1,0 +1,15 @@
+# Two independently wired 18-pixel Disco on a Stick boards.
+# One chamber effect crosses the left bar, then runs in reverse on the right.
+[devices.top_left]
+pixel_count = 18
+
+[devices.top_right]
+pixel_count = 18
+
+[[zones.chamber.segments]]
+device = "top_left"
+pixels = ["1-18"]
+
+[[zones.chamber.segments]]
+device = "top_right"
+pixels = ["18-1"]

@@ -1,0 +1,9 @@
+# Simulated single-channel PWM light. The Klipper output_pin must use the same scale.
+[devices."output_pin chamber_light"]
+kind = "pwm"
+pixel_count = 1
+scale = 100
+
+[[zones.chamber.segments]]
+device = "output_pin chamber_light"
+pixels = [1]

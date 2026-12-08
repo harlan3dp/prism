@@ -1,0 +1,27 @@
+# V2.4. The toolhead LED order has been confirmed.
+[devices."neopixel toolhead_light"]
+pixel_count = 3
+color_order = "GRBW"
+
+[devices."neopixel disco"]
+pixel_count = 36
+
+[[zones.logo.segments]]
+device = "neopixel toolhead_light"
+pixels = [1]
+
+[zones.nozzle]
+prefer_white = true
+
+[[zones.nozzle.segments]]
+device = "neopixel toolhead_light"
+pixels = ["2-3"]
+
+# Name the bars by their order on the chain.
+[[zones.disco_first.segments]]
+device = "neopixel disco"
+pixels = ["1-18"]
+
+[[zones.disco_second.segments]]
+device = "neopixel disco"
+pixels = ["19-36"]

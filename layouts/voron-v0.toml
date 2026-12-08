@@ -1,0 +1,14 @@
+# Detected on the V0. Each zone follows the reported chain order.
+[devices."neopixel daylight"]
+pixel_count = 20
+
+[devices."neopixel displayStatus"]
+pixel_count = 1
+
+[[zones.daylight.segments]]
+device = "neopixel daylight"
+pixels = ["1-20"]
+
+[[zones.display_status.segments]]
+device = "neopixel displayStatus"
+pixels = [1]

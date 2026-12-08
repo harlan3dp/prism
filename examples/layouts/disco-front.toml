@@ -1,0 +1,7 @@
+# One standard Disco on a Stick in front of the bed.
+[devices.front]
+pixel_count = 18
+
+[[zones.chamber.segments]]
+device = "front"
+pixels = ["1-18"]

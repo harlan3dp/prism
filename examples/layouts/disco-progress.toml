@@ -1,0 +1,10 @@
+# Example dedicated progress bar. Match the device name and length to Klipper.
+[devices."neopixel progress_bar"]
+pixel_count = 18
+
+[zones.print_progress]
+progress_bar = true
+
+[[zones.print_progress.segments]]
+device = "neopixel progress_bar"
+pixels = ["1-18"]
