@@ -37,4 +37,5 @@ if sys.prefix == sys.base_prefix or sys.version_info < (3, 11):
     sys.exit("Prism requires a virtual environment with Python 3.11 or later.")
 '
 "$venv/bin/python" -m pip install --editable "${repo}[moonraker]"
+"$venv/bin/python" -m pip check
 printf 'Prism installed at %s/bin/prism\n' "$(cd -- "$venv" && pwd -P)"

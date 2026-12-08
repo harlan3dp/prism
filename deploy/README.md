@@ -32,15 +32,39 @@ sudo journalctl -u prism.service -f
 
 After a successful timed trial on that host, add `--apply` to the installed unit to enable continuous lighting. Add `--animate` to play pause and print-error effects. Add `--effects /absolute/path/to/effects.json` to use saved editor profiles. Reload systemd and restart Prism after editing the service. Continuous lighting leaves the current LED colour in place when stopped.
 
+For a host with a configured Klipper LED Effect profile, use `--klipper-pause-effect NAME` in place of `--animate`. Add `--wait-for-print-start` after wiring the completion signal into `PRINT_START`. [Klipper effect and print-start setup](../README.md#render-a-pause-effect-in-klipper)
+
 ## Update Prism
 
-For a manual update, stop `prism.service`, run these commands as the checkout owner, then start the service again.
+Update while the printer is idle. From the checkout, run the updater as the printer account.
 
 ```bash
 cd ~/prism
-git pull --ff-only
-bash deploy/install.sh
+bash deploy/update.sh
 ```
+
+The updater fetches `origin/main`, fast-forwards your checkout, and refreshes Prism's virtual environment. Nonconflicting local edits are preserved. It leaves the installed service unit and printer configuration alone. After a successful update, restart `prism.service` if you use it. A service with `--apply` will resume live lighting. Use `--venv DIRECTORY` if your service uses a custom virtual environment. If the dependency install fails after the fast-forward, rerun the updater to complete the install before restarting the service. If your checkout predates the updater, first run `git pull --ff-only origin main`.
+
+### Update from a bundle
+
+If the printer host cannot authenticate to GitHub, create a Git bundle from a trusted computer with access to Prism.
+
+```bash
+git switch main
+git pull --ff-only origin main
+git bundle create prism-main.bundle main
+```
+
+Copy the bundle to the printer account's home directory and update from it.
+
+```bash
+cd ~/prism
+bash deploy/update.sh --bundle ~/prism-main.bundle
+```
+
+If the printer checkout predates the updater, bootstrap it with `git fetch ~/prism-main.bundle refs/heads/main && git merge --ff-only FETCH_HEAD` before running the command above. The bundle retains the original commit IDs and Git history, and the printer's GitHub remote stays configured.
+
+### Use Moonraker Update Manager
 
 To offer updates through Moonraker, add the [update section](moonraker-update.conf) to your Moonraker configuration and add `prism` to the `moonraker.asvc` file in Moonraker's data directory. Match the sample's `path` and `origin` to your checkout. The repository is private, so verify that the account running Moonraker can fetch the repository without a prompt before enabling this integration. Apply Moonraker configuration changes when the printer is idle. [Moonraker Git update configuration](https://moonraker.readthedocs.io/en/stable/configuration/#git-repo-configuration) · [Allowed services](https://moonraker.readthedocs.io/en/stable/configuration/#allowed-services)
 
