@@ -11,6 +11,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from prism.effects import progress_levels
+from prism.klipper_effect import PauseEffect
 from prism.klipper_led import (
     OutputValue,
     format_output,
@@ -231,6 +232,7 @@ class AutomaticOutput:
     report: Callable[[str], None]
     api_key: str | None
     overrides: EffectMap | None = None
+    pause_effect: PauseEffect | None = None
     next_batch: float = field(default=0.0, init=False)
     outputs_validated: bool = field(default=False, init=False)
 
@@ -277,15 +279,54 @@ class AutomaticOutput:
         if expected[1]:
             status_fields["virtual_sdcard"] = ["progress"]
         fields = {device.name: _device_fields(device) for device in self.layout.devices}
+        effect = self.pause_effect
+        if effect is not None:
+            status_fields[effect.object_name] = ["enabled"]
         status = await query_status(rpc, {**status_fields, **fields})
         if not _still_current(rpc, status, self.layout, expected):
             self.outputs_validated = False
             return False
         if not self.outputs_validated:
             await _validate_output_settings(rpc, self.layout)
+            if effect is not None:
+                await effect.validate(rpc)
             if not _klipper_ready(rpc, status):
                 return False
             self.outputs_validated = True
+        if effect is not None:
+            if effect.enabled(status) and effect.saved is None:
+                raise MoonrakerError(f"{effect.object_name!r} is already controlled elsewhere")
+            if state is State.PAUSED:
+                if not self.apply:
+                    self.report(f"paused: would start {effect.object_name!r} (read-only)")
+                    return True
+                if effect.saved is not None and effect.enabled(status):
+                    return True
+                await self._wait_to_send()
+                fresh = await query_status(rpc, {**status_fields, **fields})
+                if not _still_current(rpc, fresh, self.layout, expected):
+                    return False
+                if effect.enabled(fresh):
+                    raise MoonrakerError(
+                        f"{effect.object_name!r} became active before Prism started it"
+                    )
+                if effect.saved is None:
+                    before = _device_values(effect.device, fresh)
+                    logged = (trial or {}).get(effect.device.name, {})
+                    effect.saved = {
+                        index: prior.saved
+                        if (prior := logged.get(index)) and prior.owns(colour)
+                        else colour
+                        for index, colour in enumerate(before, start=1)
+                    }
+                await self._effect_command(rpc, start=True)
+                self.report(f"paused: started {effect.object_name!r}")
+                return True
+            if effect.saved is not None:
+                await self._stop_effect(rpc, trial)
+                status = await query_status(rpc, {**status_fields, **fields})
+                if not _still_current(rpc, status, self.layout, expected):
+                    return False
         batches = tuple(
             steady_batches(
                 self.layout,
@@ -314,6 +355,10 @@ class AutomaticOutput:
             if not _still_current(rpc, fresh, self.layout, expected):
                 self.outputs_validated = False
                 return False
+            if effect is not None and effect.enabled(fresh):
+                raise MoonrakerError(
+                    f"{effect.object_name!r} became active before a direct LED write"
+                )
             if trial is not None:
                 colours = _device_values(batch.device, fresh)
                 if any(
@@ -331,7 +376,9 @@ class AutomaticOutput:
     async def _wait_to_send(self) -> None:
         await asyncio.sleep(max(0.0, self.next_batch - asyncio.get_running_loop().time()))
 
-    async def _send(self, rpc: JsonRpc, batch: Batch, trial: TrialLog | None = None) -> None:
+    async def _send(
+        self, rpc: JsonRpc, batch: Batch, trial: TrialLog | None = None, *, shield: bool = False
+    ) -> None:
         self.next_batch = asyncio.get_running_loop().time() + BATCH_INTERVAL
 
         async def submit() -> None:
@@ -355,19 +402,64 @@ class AutomaticOutput:
                 for pixel in batch.changes:
                     recorded[pixel.index] = replace(recorded[pixel.index], pending=False)
 
-        if trial is None:
+        if trial is None and not shield:
             await submit()
             return
         pending = asyncio.create_task(submit())
         try:
             await asyncio.shield(pending)
         except asyncio.CancelledError:
-            self.report("Trial stopping. Waiting for the in-flight LED update before restoration.")
+            self.report("Waiting for the in-flight LED update before restoration.")
             try:
                 await pending
             except (OSError, WebSocketException, MoonrakerError) as error:
                 self.report(f"LED update could not be confirmed: {error}")
             raise
+
+    async def _effect_command(self, rpc: JsonRpc, *, start: bool) -> None:
+        effect = self.pause_effect
+        assert effect is not None
+        setting = "RESTART=1" if start else "STOP=1"
+        command = f"SET_LED_EFFECT EFFECT={effect.name} {setting}"
+        # Shield effect commands even in continuous mode so STOP cannot race an in-flight start.
+        await self._send(rpc, Batch(effect.device, (), (command,)), shield=True)
+        status = await query_status(rpc, {"webhooks": ["state"], effect.object_name: ["enabled"]})
+        if not _klipper_ready(rpc, status) or effect.enabled(status) is not start:
+            raise MoonrakerError(f"Could not verify {command}")
+
+    async def _stop_effect(self, rpc: JsonRpc, trial: TrialLog | None) -> None:
+        effect = self.pause_effect
+        assert effect is not None and effect.saved is not None
+        await self._wait_to_send()
+        status = await query_status(rpc, {"webhooks": ["state"]})
+        if not _klipper_ready(rpc, status):
+            raise MoonrakerError(f"Klipper is unavailable while stopping {effect.object_name!r}")
+        await self._effect_command(rpc, start=False)
+        if trial is not None:
+            status = await query_status(
+                rpc, {"webhooks": ["state"], effect.device.name: ["color_data"]}
+            )
+            if not _klipper_ready(rpc, status):
+                raise MoonrakerError("Klipper became unavailable after stopping the effect")
+            stopped = _device_values(effect.device, status)
+            trial[effect.device.name] = {
+                index: TrialPixel(saved, stopped[index - 1], stopped[index - 1], pending=False)
+                for index, saved in effect.saved.items()
+            }
+        effect.saved = None
+
+    async def finish_effect(self, trial: TrialLog | None) -> None:
+        effect = self.pause_effect
+        if effect is not None and effect.saved is not None:
+            try:
+                async with self.writer() as rpc:
+                    await effect.validate(rpc)
+                    await self._stop_effect(rpc, trial)
+            except MoonrakerError as error:
+                raise MoonrakerError(
+                    f"Could not confirm cleanup of {effect.object_name!r}: {error}. "
+                    f"Saved colours: {effect.saved}"
+                ) from error
 
     async def restore_trial(self, trial: TrialLog) -> None:
         if not trial:
@@ -513,8 +605,15 @@ async def drive_leds(
 ) -> None:
     if animate and once:
         raise LayoutError("--animate requires continuous or timed trial mode")
+    if output.pause_effect is not None and (once or animate):
+        raise LayoutError(
+            "--klipper-pause-effect requires continuous or timed mode without --animate"
+        )
     if trial_seconds is None:
-        await _drive_leds(output, once=once, animate=animate)
+        try:
+            await _drive_leds(output, once=once, animate=animate)
+        finally:
+            await output.finish_effect(None)
         return
     if not output.apply or once or not isfinite(trial_seconds) or trial_seconds <= 0:
         raise LayoutError(
@@ -527,9 +626,10 @@ async def drive_leds(
     except TimeoutError:
         if not timer.expired():
             raise
-        if not trial:
+        if not trial and (output.pause_effect is None or output.pause_effect.saved is None):
             output.report("Trial ended without attempting any pixel updates")
     finally:
+        await output.finish_effect(trial)
         await output.restore_trial(trial)
 
 

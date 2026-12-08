@@ -10,11 +10,143 @@ from websockets.asyncio.server import serve
 
 from prism.automatic import AutomaticOutput, drive_leds, selected_layout
 from prism.effects import Pattern
+from prism.klipper_effect import PauseEffect
 from prism.layout import Animation, Device, Layout, Zone
 from prism.moonraker import MoonrakerError
 
 DAYLIGHT = "neopixel daylight"
 DISPLAY = "neopixel displayStatus"
+
+
+@pytest.mark.parametrize(
+    "scenario", ["resume", "disconnect", "timeout", "wrong_target", "preview"]
+)
+def test_klipper_pause_effect_handoff_and_restoration(scenario, monkeypatch) -> None:
+    monkeypatch.setattr("prism.automatic.BATCH_INTERVAL", 0.02)
+    monkeypatch.setattr("prism.moonraker.uniform", lambda *_: 0.05)
+
+    async def run() -> None:
+        job = "paused"
+        effect_name = "led_effect prism_daylight_trial"
+        enabled = False
+        saved = [[0.1234, 0.2, 0.3, 0.4]] * 2
+        colours = saved.copy()
+        subscribers = asyncio.Queue()
+        reports = asyncio.Queue()
+        writes = []
+        target = "neopixel:daylight"
+        if scenario == "wrong_target":
+            target += "\nneopixel:displayStatus"
+
+        async def peer(socket) -> None:
+            nonlocal enabled, colours
+            async for raw in socket:
+                request = json.loads(raw)
+                match request["method"]:
+                    case "server.info":
+                        result = {"klippy_state": "ready"}
+                    case "printer.objects.list":
+                        result = {"objects": ["print_stats", DAYLIGHT, DISPLAY, effect_name]}
+                    case "printer.objects.subscribe":
+                        subscribers.put_nowait(socket)
+                        result = {"status": {"print_stats": {"state": job}}, "eventtime": 1}
+                    case "printer.objects.query":
+                        fields = request["params"]["objects"]
+                        status = {
+                            "webhooks": {"state": "ready"},
+                            "print_stats": {"state": job},
+                            DAYLIGHT: {"color_data": colours},
+                            effect_name: {"enabled": enabled},
+                            "configfile": {
+                                "settings": {
+                                    effect_name: {
+                                        "leds": target,
+                                        "autostart": False,
+                                        "frame_rate": 30,
+                                    }
+                                }
+                            },
+                        }
+                        result = {"status": {name: status[name] for name in fields}}
+                    case "printer.gcode.script":
+                        command = request["params"]["script"]
+                        writes.append(command)
+                        if command.startswith("SET_LED_EFFECT "):
+                            assert "EFFECT=prism_daylight_trial " in command
+                            enabled = command.endswith("RESTART=1")
+                            colours = [[1, 0.62, 0.12, 0] if enabled else [0, 0, 0, 0]] * 2
+                        else:
+                            assert not enabled and command.startswith("SET_LED LED=daylight ")
+                            tokens = dict(token.split("=", 1) for token in command.split()[1:])
+                            colours = [
+                                [
+                                    float(tokens.get(key, 0))
+                                    for key in ("RED", "GREEN", "BLUE", "WHITE")
+                                ]
+                            ] * 2
+                        result = "ok"
+                    case _:
+                        pytest.fail(f"Unexpected method {request['method']}")
+                await socket.send(
+                    json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                )
+
+        layout = Layout((Device(DAYLIGHT, 2),), (Zone("chamber", ((DAYLIGHT, 1), (DAYLIGHT, 2))),))
+        effect = PauseEffect.for_layout("prism_daylight_trial", layout)
+        async with serve(peer, "127.0.0.1", 0) as server, asyncio.timeout(5):
+            port = server.sockets[0].getsockname()[1]
+            url = f"ws://127.0.0.1:{port}/websocket"
+            output = AutomaticOutput(
+                layout, url, scenario != "preview", reports.put_nowait, None, pause_effect=effect
+            )
+            if scenario == "wrong_target":
+                with pytest.raises(MoonrakerError, match="must target only"):
+                    await drive_leds(output, trial_seconds=1)
+                assert writes == []
+                return
+            driver = asyncio.create_task(
+                drive_leds(output, trial_seconds=None if scenario == "preview" else 0.8)
+            )
+            try:
+                observer = await subscribers.get()
+                report = await reports.get()
+                if scenario == "preview":
+                    assert "would start" in report and writes == []
+                    return
+                assert report == "paused: started 'led_effect prism_daylight_trial'"
+                if scenario in ("resume", "disconnect"):
+                    job = "printing"
+                    if scenario == "disconnect":
+                        await observer.close()
+                        assert await reports.get() == "LED output waiting for ready Klipper status"
+                        await subscribers.get()
+                    else:
+                        await observer.send(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "notify_status_update",
+                                    "params": [{"print_stats": {"state": job}}, 2],
+                                }
+                            )
+                        )
+                    assert await reports.get() == "printing: 1 LED commands applied"
+                    assert colours == [[1, 1, 1, 0]] * 2
+                await driver
+                assert (
+                    await reports.get()
+                    == "Trial ended. Restored 2 pixels and preserved 0 external changes."
+                )
+                assert colours == saved and not enabled
+                assert writes[0] == "SET_LED_EFFECT EFFECT=prism_daylight_trial RESTART=1"
+                assert writes[1] == "SET_LED_EFFECT EFFECT=prism_daylight_trial STOP=1"
+                assert len(writes) == (3 if scenario == "timeout" else 4)
+            finally:
+                driver.cancel()
+                with suppress(asyncio.CancelledError):
+                    await driver
+
+    asyncio.run(run())
 
 
 def test_automatic_writes_steady_state_deltas_and_resumes_on_fresh_status(monkeypatch) -> None:

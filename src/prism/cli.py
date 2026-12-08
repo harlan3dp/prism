@@ -97,6 +97,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     driver.add_argument("--once", action="store_true", help="process the current state and exit")
     driver.add_argument("--animate", action="store_true", help="play configured job effects")
     driver.add_argument(
+        "--klipper-pause-effect",
+        metavar="NAME",
+        help="use a configured Klipper LED Effect on pause",
+    )
+    driver.add_argument(
         "--trial-seconds", type=float, help="apply for a limited time, then restore saved colours"
     )
     for command in (watcher, inspector):
@@ -129,6 +134,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 print(f"Restored and verified saved RGBW {saved}.")
             else:
                 from prism.automatic import AutomaticOutput, drive_leds, selected_layout
+                from prism.klipper_effect import PauseEffect
 
                 logging.basicConfig(level=logging.WARNING, format="%(message)s")
                 layout = selected_layout(load_layout(args.layout), args.device)
@@ -146,6 +152,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                     report=lambda message: print(message, flush=True),
                     api_key=os.environ.get("PRISM_MOONRAKER_API_KEY"),
                     overrides=overrides,
+                    pause_effect=(
+                        PauseEffect.for_layout(args.klipper_pause_effect, layout)
+                        if args.klipper_pause_effect is not None
+                        else None
+                    ),
                 )
                 asyncio.run(
                     drive_leds(

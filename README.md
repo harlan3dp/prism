@@ -123,6 +123,28 @@ brightness = 0.75
 
 Use `prism simulate --layout path/to/layout.toml --scene paused --scene error --animate --no-colour` to preview these settings at the same frame interval as automatic lighting. Use `plan-leds --animate` to inspect the first frame's commands offline.
 
+### Render a pause effect in Klipper
+
+For printers with the [Klipper LED Effect extension](https://github.com/julianschill/klipper-led_effect), use `--klipper-pause-effect NAME` on a continuous or timed `drive-leds` run. Choose one complete NeoPixel chain and a loaded effect that targets only that chain. Reserve the chain for Prism while the controller runs. Disable `autostart` and `run_on_error`, and remove any overlapping effect profiles from that chain before using this mode. Set `frame_rate: 30` in Klipper for the cadence verified on the V0's daylight strip during an idle bench trial.
+
+```ini
+[led_effect prism_daylight_trial]
+autostart: false
+frame_rate: 30
+leds:
+    neopixel:daylight
+layers:
+    breathing 4 0 top (1.0, 0.62, 0.12)
+```
+
+```bash
+prism drive-leds --url ws://127.0.0.1:7125/websocket \
+  --layout layouts/voron-v0.toml --device 'neopixel daylight' \
+  --klipper-pause-effect prism_daylight_trial --apply --trial-seconds 60
+```
+
+Omit `--apply` and `--trial-seconds` for a read-only preview. The Klipper effect option is used independently of `--animate` and `--once`. Prism starts the profile on pause, verifies that it has stopped before resuming job lighting, and restores the saved colours after a timed trial. If the connection drops while the effect is active, Klipper can keep rendering it until Prism reconnects. An unconfirmed stop is reported as a cleanup error.
+
 ### Apply automatic lighting
 
 Finished and cancelled jobs return to the idle colour. Before using dedicated white, Prism checks the layout's colour order against Klipper's active configuration and checks it again after reconnecting. Prism checks for fresh ready and job status before each write, skips unchanged pixels and sends at most four commands in each batch, with at least half a second between batches. If a job or Klipper availability changes mid-frame, Prism drops the remaining commands. A failed write stops the controller. In continuous mode, Ctrl+C stops further updates and leaves the current LED colour in place.
