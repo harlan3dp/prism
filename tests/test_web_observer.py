@@ -11,12 +11,16 @@ pytest.importorskip("websockets")
 from websockets.asyncio.server import serve
 
 
-def test_observer_reads_actual_rgbw_and_clears_after_disconnect():
+@pytest.mark.parametrize("native", [False, True])
+def test_observer_reads_actual_rgbw_and_clears_after_disconnect(native):
     layout = Layout((Device("neopixel test", 2),), ())
     observer = Observer("Bench", layout)
     calls = set()
     next_colour = [0, 0, 0, 0.5]
     may_reply = True
+    fields = {"print_stats": ["state"], "neopixel test": ["color_data"]}
+    if native:
+        fields["prism_led"] = ["state", "conditions", "fault"]
 
     async def peer(socket):
         async for raw in socket:
@@ -30,19 +34,22 @@ def test_observer_reads_actual_rgbw_and_clears_after_disconnect():
             if method == "server.info":
                 result = {"klippy_state": "ready"}
             elif method == "printer.objects.list":
-                result = {"objects": ["print_stats", "neopixel test"]}
+                result = {"objects": list(fields)}
             else:
                 assert method == "printer.objects.query"
-                assert req["params"]["objects"] == {
-                    "print_stats": ["state"],
-                    "neopixel test": ["color_data"],
-                }
+                assert req["params"]["objects"] == fields
                 result = {
                     "status": {
                         "print_stats": {"state": "paused"},
                         "neopixel test": {"color_data": [next_colour, [0, 0.5, 0, 0]]},
                     }
                 }
+                if native:
+                    result["status"]["prism_led"] = {
+                        "state": "homing",
+                        "conditions": ["homing"],
+                        "fault": None,
+                    }
             await socket.send(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}))
 
     async def wait_for(predicate):
@@ -60,7 +67,7 @@ def test_observer_reads_actual_rgbw_and_clears_after_disconnect():
             )
             try:
                 first = await wait_for(lambda d: d["ready"])
-                assert first["state"] == "paused"
+                assert first["state"] == ("homing" if native else "paused")
                 assert first["devices"][0]["white"] == [50, 0]
                 assert first["devices"][0]["pixels"] == ["#808080", "#008000"]
                 next_colour = [1, 0, 0, 0]

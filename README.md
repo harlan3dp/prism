@@ -44,6 +44,16 @@ prism simulate --layout examples/layouts/disco-progress.toml \
   --scene printing --progress 40 --no-colour
 ```
 
+## Native Klipper lighting
+
+Prism can run NeoPixel lighting as a Klipper extra. Its reactor timer updates
+the configured LEDs during G-code waits and motion, and its `prism/led`
+endpoint accepts live pixel updates. The web editor and Moonraker dashboard
+use the same layout and effects files. [Native backend setup and compatibility](deploy/klipper/README.md)
+
+The existing `drive-leds` command remains the G-code backend, including for
+PWM lighting.
+
 ## Observe a printer
 
 Install the optional WebSocket dependency and pass the URL of Moonraker's primary WebSocket. On the printer host, the command defaults to `ws://127.0.0.1:7125/websocket`.

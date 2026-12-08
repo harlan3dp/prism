@@ -2,6 +2,10 @@
 
 Use a Linux host with systemd, Python 3.11 or later, and Python's `venv` module. The examples assume the printer account is `pi`, the checkout is at `/home/pi/prism`, and Moonraker serves its primary WebSocket on loopback port 7125. Adjust the account, paths, and URL for your host.
 
+For stock NeoPixels, the [native Klipper extra](klipper/README.md) is an
+opt-in alternative to the G-code service below. Assign each LED chain to one
+writer.
+
 ## Install and preview
 
 From an authenticated Prism checkout, run these commands as the printer account.

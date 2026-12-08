@@ -27,13 +27,12 @@ from prism.moonraker import (
     MoonrakerError,
     list_printer_objects,
     query_status,
-    read_print_progress,
     watch_printer,
 )
 from prism.print_start import PrintStartHandoff
 from prism.profiles import EffectMap, resolve_effect
 from prism.simulator import render_zones
-from prism.state import Job, Lifecycle, PrinterSnapshot, State
+from prism.state import Job, Lifecycle, PrinterSnapshot, State, read_print_progress
 from prism.theme import JOB_ANIMATION_INTERVAL
 
 MAX_COMMANDS_PER_BATCH = 4
