@@ -30,6 +30,7 @@ from prism.moonraker import (
     read_print_progress,
     watch_printer,
 )
+from prism.print_start import PrintStartHandoff
 from prism.profiles import EffectMap, resolve_effect
 from prism.simulator import render_zones
 from prism.state import Job, Lifecycle, PrinterSnapshot, State
@@ -233,6 +234,7 @@ class AutomaticOutput:
     api_key: str | None
     overrides: EffectMap | None = None
     pause_effect: PauseEffect | None = None
+    print_start: PrintStartHandoff | None = None
     next_batch: float = field(default=0.0, init=False)
     outputs_validated: bool = field(default=False, init=False)
 
@@ -276,6 +278,8 @@ class AutomaticOutput:
     ) -> bool:
         expected = _frame_key(self.layout, state, progress)
         status_fields = dict(STATUS_FIELDS)
+        if self.print_start is not None:
+            status_fields.update(self.print_start.status_fields())
         if expected[1]:
             status_fields["virtual_sdcard"] = ["progress"]
         fields = {device.name: _device_fields(device) for device in self.layout.devices}
@@ -283,7 +287,7 @@ class AutomaticOutput:
         if effect is not None:
             status_fields[effect.object_name] = ["enabled"]
         status = await query_status(rpc, {**status_fields, **fields})
-        if not _still_current(rpc, status, self.layout, expected):
+        if not self._frame_is_current(rpc, status, expected):
             self.outputs_validated = False
             return False
         if not self.outputs_validated:
@@ -304,7 +308,7 @@ class AutomaticOutput:
                     return True
                 await self._wait_to_send()
                 fresh = await query_status(rpc, {**status_fields, **fields})
-                if not _still_current(rpc, fresh, self.layout, expected):
+                if not self._frame_is_current(rpc, fresh, expected):
                     return False
                 if effect.enabled(fresh):
                     raise MoonrakerError(
@@ -325,7 +329,7 @@ class AutomaticOutput:
             if effect.saved is not None:
                 await self._stop_effect(rpc, trial)
                 status = await query_status(rpc, {**status_fields, **fields})
-                if not _still_current(rpc, status, self.layout, expected):
+                if not self._frame_is_current(rpc, status, expected):
                     return False
         batches = tuple(
             steady_batches(
@@ -352,7 +356,7 @@ class AutomaticOutput:
             if trial is not None:
                 fresh_fields[batch.device.name] = _device_fields(batch.device)
             fresh = await query_status(rpc, fresh_fields)
-            if not _still_current(rpc, fresh, self.layout, expected):
+            if not self._frame_is_current(rpc, fresh, expected):
                 self.outputs_validated = False
                 return False
             if effect is not None and effect.enabled(fresh):
@@ -372,6 +376,21 @@ class AutomaticOutput:
         if report_frame:
             self.report(f"{state}: {commands} LED commands applied")
         return True
+
+    def _frame_is_current(
+        self, rpc: JsonRpc, status: dict, expected: tuple[State, tuple[int, ...]]
+    ) -> bool:
+        return _still_current(rpc, status, self.layout, expected) and (
+            self.print_start is None or self.print_start.permits(status)
+        )
+
+    async def _cleanup_status(self, rpc: JsonRpc, fields: dict[str, list[str]]) -> dict:
+        if self.print_start is not None:
+            fields = {**fields, **self.print_start.status_fields()}
+        status = await query_status(rpc, fields)
+        if self.print_start is not None and not self.print_start.permits(status):
+            raise MoonrakerError("Waiting for PRINT_START handoff. Cleanup was not submitted.")
+        return status
 
     async def _wait_to_send(self) -> None:
         await asyncio.sleep(max(0.0, self.next_batch - asyncio.get_running_loop().time()))
@@ -431,7 +450,7 @@ class AutomaticOutput:
         effect = self.pause_effect
         assert effect is not None and effect.saved is not None
         await self._wait_to_send()
-        status = await query_status(rpc, {"webhooks": ["state"]})
+        status = await self._cleanup_status(rpc, {"webhooks": ["state"]})
         if not _klipper_ready(rpc, status):
             raise MoonrakerError(f"Klipper is unavailable while stopping {effect.object_name!r}")
         await self._effect_command(rpc, start=False)
@@ -479,7 +498,7 @@ class AutomaticOutput:
                     fields = {"webhooks": ["state"], device.name: _device_fields(device)}
                     while remaining:
                         await self._wait_to_send()
-                        status = await query_status(rpc, fields)
+                        status = await self._cleanup_status(rpc, fields)
                         if not _klipper_ready(rpc, status):
                             raise MoonrakerError("Klipper became unavailable during restoration")
                         colours = _device_values(device, status)
@@ -639,15 +658,22 @@ async def _drive_leds(
     """Update selected LED devices as ready-state job conditions change."""
     previous = None
     writer = None
+    reported_wait = False
     include_progress = any(zone.progress_bar for zone in output.layout.zones)
     async with (
         aclosing(
-            watch_printer(output.url, output.api_key, include_progress=include_progress)
+            watch_printer(
+                output.url,
+                output.api_key,
+                include_progress=include_progress,
+                include_print_start=output.print_start is not None,
+            )
         ) as snapshots,
         aclosing(_lighting_frames(snapshots, output.layout, animate, output.overrides)) as frames,
         AsyncExitStack() as writers,
     ):
         async for snapshot, elapsed, tick in frames:
+            allowed = output.print_start is None or output.print_start.observe(snapshot)
             state = _job_state(snapshot)
             animated = (
                 animate
@@ -665,6 +691,15 @@ async def _drive_leds(
                 if once:
                     raise MoonrakerError("No ready Klipper job status is available for LED output")
                 continue
+            if not allowed:
+                if once:
+                    raise MoonrakerError("Waiting for PRINT_START handoff")
+                if not reported_wait:
+                    output.report("LED output waiting for PRISM_PRINT_START_DONE")
+                    reported_wait = True
+                previous = None
+                continue
+            reported_wait = False
             key = _frame_key(output.layout, state, snapshot.progress)
             if key == previous and not tick:
                 continue

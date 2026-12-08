@@ -145,6 +145,21 @@ prism drive-leds --url ws://127.0.0.1:7125/websocket \
 
 Omit `--apply` and `--trial-seconds` for a read-only preview. The Klipper effect option is used independently of `--animate` and `--once`. Prism starts the profile on pause, verifies that it has stopped before resuming job lighting, and restores the saved colours after a timed trial. If the connection drops while the effect is active, Klipper can keep rendering it until Prism reconnects. An unconfirmed stop is reported as a cleanup error.
 
+### Hand off lighting after PRINT_START
+
+When a long `PRINT_START` holds Klipper's G-code queue, let the macro handle startup lighting and add `PRISM_PRINT_START_DONE` as its last command, after any waits, calibration and startup lighting commands. Use the same signal for every print-start path that Prism monitors. Define the signal in a loaded Klipper config file. [Klipper macro variables](https://www.klipper3d.org/Command_Templates.html#variables)
+
+```ini
+[gcode_macro PRISM_PRINT_START_DONE]
+description: Hand off lighting to Prism after print startup
+variable_sequence: 0
+gcode:
+    {% set sequence = printer["gcode_macro PRISM_PRINT_START_DONE"].sequence + 1 %}
+    SET_GCODE_VARIABLE MACRO=PRISM_PRINT_START_DONE VARIABLE=sequence VALUE={sequence}
+```
+
+Start `drive-leds` with `--wait-for-print-start` while idle, then start the print. This flag also works with `--klipper-pause-effect`. Prism logs `LED output waiting for PRISM_PRINT_START_DONE` and waits for a fresh increment before it submits lighting for the active job. If Prism connects during an active job and cannot establish that startup completed, it waits for a fresh signal or for the job to end. A timed trial that ends while startup is still blocking writes reports any restoration it could not safely submit.
+
 ### Apply automatic lighting
 
 Finished and cancelled jobs return to the idle colour. Before using dedicated white, Prism checks the layout's colour order against Klipper's active configuration and checks it again after reconnecting. Prism checks for fresh ready and job status before each write, skips unchanged pixels and sends at most four commands in each batch, with at least half a second between batches. If a job or Klipper availability changes mid-frame, Prism drops the remaining commands. A failed write stops the controller. In continuous mode, Ctrl+C stops further updates and leaves the current LED colour in place.

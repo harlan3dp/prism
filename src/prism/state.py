@@ -57,6 +57,7 @@ class PrinterSnapshot:
     heating: bool = False
     cooling: bool = False
     progress: float | None = None
+    print_start_sequence: int | None = None
 
 
 PRIORITY = (

@@ -104,6 +104,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     driver.add_argument(
         "--trial-seconds", type=float, help="apply for a limited time, then restore saved colours"
     )
+    driver.add_argument(
+        "--wait-for-print-start",
+        action="store_true",
+        help="wait for the PRISM_PRINT_START_DONE macro before applying print lighting",
+    )
     for command in (watcher, inspector):
         command.add_argument(
             "--url", default="ws://127.0.0.1:7125/websocket", help="Moonraker WebSocket URL"
@@ -135,6 +140,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             else:
                 from prism.automatic import AutomaticOutput, drive_leds, selected_layout
                 from prism.klipper_effect import PauseEffect
+                from prism.print_start import PrintStartHandoff
 
                 logging.basicConfig(level=logging.WARNING, format="%(message)s")
                 layout = selected_layout(load_layout(args.layout), args.device)
@@ -157,6 +163,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         if args.klipper_pause_effect is not None
                         else None
                     ),
+                    print_start=PrintStartHandoff() if args.wait_for_print_start else None,
                 )
                 asyncio.run(
                     drive_leds(

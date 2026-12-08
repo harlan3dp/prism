@@ -108,6 +108,14 @@ def read_print_progress(status: dict[str, dict[str, Any]]) -> float | None:
     return float(value) if type(value) in (float, int) and 0 <= value <= 1 else None
 
 
+PRINT_START_OBJECT = "gcode_macro PRISM_PRINT_START_DONE"
+
+
+def read_print_start_sequence(status: dict[str, dict[str, Any]]) -> int | None:
+    value = status.get(PRINT_START_OBJECT, {}).get("sequence")
+    return value if type(value) is int and value >= 0 else None
+
+
 def to_snapshot(cache: dict[str, dict[str, Any]], heater_names: list[str]) -> PrinterSnapshot:
     raw_job = cache.get("print_stats", {}).get("state")
     try:
@@ -129,6 +137,7 @@ def to_snapshot(cache: dict[str, dict[str, Any]], heater_names: list[str]) -> Pr
         heating=heating,
         cooling=cooling,
         progress=read_print_progress(cache),
+        print_start_sequence=read_print_start_sequence(cache),
     )
 
 
@@ -232,7 +241,7 @@ def layout_issues(layout: Layout, leds: tuple[KlipperLED, ...]) -> list[str]:
 
 
 async def subscribe(
-    rpc: JsonRpc, *, include_progress: bool = False
+    rpc: JsonRpc, *, include_progress: bool = False, include_print_start: bool = False
 ) -> tuple[dict[str, Any], list[str]]:
     objects = await list_printer_objects(rpc)
 
@@ -253,13 +262,15 @@ async def subscribe(
         fields["print_stats"] = ["state"]
     if include_progress and "virtual_sdcard" in objects:
         fields["virtual_sdcard"] = ["progress"]
+    if include_print_start and PRINT_START_OBJECT in objects:
+        fields[PRINT_START_OBJECT] = ["sequence"]
     if not fields:
         return {"status": {}}, heaters
     return await rpc.call("printer.objects.subscribe", objects=fields), heaters
 
 
 async def printer_updates(
-    socket: ClientConnection, *, include_progress: bool = False
+    socket: ClientConnection, *, include_progress: bool = False, include_print_start: bool = False
 ) -> AsyncIterator[PrinterSnapshot]:
     """Discover supported fields and yield changes for one socket session."""
     rpc = JsonRpc(socket)
@@ -276,7 +287,9 @@ async def printer_updates(
             heaters = []
             eventtime = None
             if lifecycle is Lifecycle.READY:
-                result, heaters = await subscribe(rpc, include_progress=include_progress)
+                result, heaters = await subscribe(
+                    rpc, include_progress=include_progress, include_print_start=include_print_start
+                )
                 if not isinstance(result.get("status"), dict):
                     raise MoonrakerError("subscription did not return an initial status")
                 merge_status(cache, result["status"])
@@ -334,7 +347,11 @@ async def printer_updates(
 
 
 async def watch_printer(
-    url: str, api_key: str | None = None, *, include_progress: bool = False
+    url: str,
+    api_key: str | None = None,
+    *,
+    include_progress: bool = False,
+    include_print_start: bool = False,
 ) -> AsyncIterator[PrinterSnapshot]:
     """Reconnect after transport or protocol errors with bounded backoff."""
     headers = {"X-Api-Key": api_key} if api_key else None
@@ -344,7 +361,13 @@ async def watch_printer(
         try:
             async with (
                 connect(url, additional_headers=headers, proxy=None) as socket,
-                aclosing(printer_updates(socket, include_progress=include_progress)) as updates,
+                aclosing(
+                    printer_updates(
+                        socket,
+                        include_progress=include_progress,
+                        include_print_start=include_print_start,
+                    )
+                ) as updates,
             ):
                 async for snapshot in updates:
                     delay = 1.0
