@@ -1,6 +1,6 @@
 # Run Prism on the printer host
 
-Use a Linux host with systemd, Python 3.11 or later, and Python's `venv` module. The examples assume the printer account is `pi`, the checkout is at `/home/pi/prism`, and Moonraker serves its primary WebSocket on loopback port 7125. Adjust the account, paths, and URL for your host.
+Use a Linux host with systemd, Python 3.11 or later, and Python's `venv` module. The examples assume the checkout is at `~/prism` and Moonraker serves its primary WebSocket on loopback port 7125.
 
 For stock NeoPixels, the [native Klipper extra](klipper/README.md) is an
 opt-in alternative to the G-code service below. Assign each LED chain to one
@@ -12,7 +12,7 @@ From an authenticated Prism checkout, run these commands as the printer account.
 
 ```bash
 cd ~/prism
-bash deploy/install.sh
+bash deploy/install.sh --render-services
 mkdir -p ~/.config/prism
 cp -n layouts/voron-v2.4.toml ~/.config/prism/voron-v2.4.toml
 ~/.local/share/prism/venv/bin/prism drive-leds \
@@ -22,13 +22,42 @@ cp -n layouts/voron-v2.4.toml ~/.config/prism/voron-v2.4.toml
 
 The last command previews the current frame using live printer status. Keep your layout and saved effects outside the checkout so updates preserve them. Keep the layout's filename stem the same if it has matching web-editor profiles. The installer can also take a virtual environment path, and `PYTHON` selects the interpreter when creating one.
 
+Run `--render-services` as the printer account. It fills in that account's
+username, config directory, actual checkout and virtual environment paths in
+both systemd templates. The generated files go under `~/.config/prism/systemd/`
+or `$XDG_CONFIG_HOME/prism/systemd/`. It preserves any files already there.
+For an existing virtual environment, append its path after `--render-services`.
+
+To generate a G-code unit for the V0, pass its layout and the verified lighting
+device. Repeat `--device` for each chain that service should own.
+
+```bash
+bash deploy/install.sh --render-services \
+  --layout layouts/voron-v0.toml --device 'neopixel daylight'
+```
+
+To keep the layout in your printer config directory, copy it there first and
+pass that path instead. The installer checks the supplied devices against the
+layout. It does not need a printer connection to generate the units.
+
+Use `--install-services` in place of `--render-services` to have the installer
+offer to copy the generated units into `/etc/systemd/system/`. It asks for
+confirmation separately for each unit, including when replacing an installed
+file. Enter or a negative answer skips that unit. An interactive terminal is
+required. Units that differ from existing generated files are left for manual
+review. After confirmed copies, the installer reloads systemd. Enable or
+start the services you want using the commands below.
+
 If Moonraker requires an API key, set `PRISM_MOONRAKER_API_KEY` in the foreground command's environment. For the service, put the same assignment in `~/.config/prism/moonraker.env` and set the file's permissions to `0600`.
 
 ## Install the system service
 
-Copy [prism.service](prism.service) to `/etc/systemd/system/prism.service`. Edit `User`, the paths, and the explicitly selected `--device` to match the preview. The example service starts in read-only mode.
+Review the generated `prism.service` before installing it. The default command
+uses the V2.4 layout and `neopixel disco` in read-only mode. For another
+printer, set `--layout` and `--device` to the values verified in your preview.
 
 ```bash
+sudo install -m 0644 ~/.config/prism/systemd/prism.service /etc/systemd/system/prism.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now prism.service
 sudo journalctl -u prism.service -f
@@ -40,13 +69,13 @@ For a host with a configured Klipper LED Effect profile, use `--klipper-pause-ef
 
 ## Run the dashboard on the printer host
 
-Install [prism-web.service](prism-web.service) as `/etc/systemd/system/prism-web.service`
-on each printer host. Adjust `User`, `WorkingDirectory`, and the home-directory
-paths to match the installation. The service works alongside native `[prism_led]`
+Install the generated `prism-web.service` on each printer host. The service
+works alongside native `[prism_led]`
 or the separate `prism.service`. It connects to the host's Moonraker and reads
 LED and printer status. The browser can save effect profiles on the host.
 
 ```bash
+sudo install -m 0644 ~/.config/prism/systemd/prism-web.service /etc/systemd/system/prism-web.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now prism-web.service
 ```
@@ -77,6 +106,8 @@ The updater fetches `main` from your local `main` branch's configured remote, wh
 
 If you use the web service, restart `prism-web.service` after an update. A new
 checkout or an update still needs the one-time web service setup above.
+The updater leaves generated and installed units alone. To keep changes made
+in `/etc/systemd/system`, apply any new template settings to that unit by hand.
 
 ### Update from a bundle
 

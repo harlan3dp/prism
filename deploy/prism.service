@@ -5,9 +5,9 @@ After=network-online.target
 
 [Service]
 Type=exec
-User=pi
-EnvironmentFile=-/home/pi/.config/prism/moonraker.env
-ExecStart=/home/pi/.local/share/prism/venv/bin/prism drive-leds --url ws://127.0.0.1:7125/websocket --layout /home/pi/.config/prism/voron-v2.4.toml --device "neopixel disco"
+User=@USER@
+EnvironmentFile=-@ENV_FILE@
+ExecStart=:@PRISM@ drive-leds --url ws://127.0.0.1:7125/websocket --layout @LIGHTING_LAYOUT@ @DEVICES@
 NoNewPrivileges=true
 Restart=on-abnormal
 RestartSec=5s
