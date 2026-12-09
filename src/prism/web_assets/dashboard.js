@@ -71,26 +71,43 @@ function deviceView(device, zones) {
   const details = element("details", "pixel-details");
   details.append(element("summary", "", "Pixel details"));
   details.firstElementChild.setAttribute("aria-label", `Pixel details for ${device.name}`);
-  const table = element("table", "table");
-  table.setAttribute("aria-label", `${device.name} pixel readings`);
-  const header = table.createTHead().insertRow();
-  for (const label of ["Pixel", "Zone", "Colour", "White"]) {
-    const cell = element("th", "", label);
-    cell.scope = "col";
-    header.append(cell);
-  }
-  const body = table.createTBody();
-  const readings = zones.map((zone, i) => {
-    const row = body.insertRow();
-    const index = element("th", "", String(i + 1));
-    index.scope = "row";
-    row.append(index);
-    row.insertCell().textContent = title(zone ?? "Unassigned");
-    return {colour: row.insertCell(), white: row.insertCell()};
+  const view = {section, count, swatches, details, readings: null, device: null};
+  details.addEventListener("toggle", () => {
+    if (!details.open) {
+      details.querySelector("table")?.remove();
+      view.readings = null;
+      return;
+    }
+    const table = element("table", "table");
+    table.setAttribute("aria-label", `${device.name} pixel readings`);
+    const header = table.createTHead().insertRow();
+    for (const label of ["Pixel", "Zone", "Colour", "White"]) {
+      const cell = element("th", "", label);
+      cell.scope = "col";
+      header.append(cell);
+    }
+    const body = table.createTBody();
+    view.readings = zones.map((zone, i) => {
+      const row = body.insertRow();
+      const index = element("th", "", String(i + 1));
+      index.scope = "row";
+      row.append(index);
+      row.insertCell().textContent = title(zone ?? "Unassigned");
+      return {colour: row.insertCell(), white: row.insertCell()};
+    });
+    details.append(table);
+    updateReadings(view);
   });
-  details.append(table);
   section.append(heading, map, details);
-  return {section, count, swatches, readings};
+  return view;
+}
+
+function updateReadings(view) {
+  view.readings?.forEach((reading, index) => {
+    const white = view.device?.white?.[index];
+    setText(reading.colour, view.device?.pixels[index] ?? "No reading");
+    setText(reading.white, white == null ? "—" : `${white}%`);
+  });
 }
 
 function draw(data) {
@@ -128,16 +145,16 @@ function draw(data) {
   }
   data.devices.forEach((device, i) => {
     const view = deviceViews[i];
-    const count = device.pixels.filter(colour => colour !== null).length;
+    const count = device.pixels.reduce((total, colour) => total + (colour !== null), 0);
     setText(view.count, `${count} / ${device.pixels.length} pixels with readings`);
     device.pixels.forEach((colour, index) => {
+      if (view.device?.pixels[index] === colour) return;
       const pixel = view.swatches[index];
-      const white = device.white?.[index];
       pixel.style.setProperty("--pixel", colour ?? "#14131b");
       pixel.classList.toggle("off", colour === null);
-      setText(view.readings[index].colour, colour ?? "No reading");
-      setText(view.readings[index].white, white == null ? "—" : `${white}%`);
     });
+    view.device = device;
+    updateReadings(view);
   });
 }
 
@@ -178,6 +195,7 @@ function setPlaying(next) {
 async function update() {
   clearTimeout(timer);
   request?.abort();
+  if (document.hidden) return;
   const controller = new AbortController();
   request = controller;
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(2500)]);
@@ -232,10 +250,8 @@ async function update() {
     for (const view of deviceViews) {
       setText(view.count, "Readings unavailable");
       view.swatches.forEach(pixel => pixel.classList.add("off"));
-      view.readings.forEach(reading => {
-        setText(reading.colour, "No reading");
-        setText(reading.white, "—");
-      });
+      view.device = null;
+      updateReadings(view);
     }
     interval = Math.min(5000, failures * 1000);
   }
@@ -251,6 +267,10 @@ scenePicker.addEventListener("change", () => {
 playButton.addEventListener("click", () => setPlaying(!playing));
 reducedMotion.addEventListener("change", event => {
   if (event.matches && playing) setPlaying(false);
+});
+document.addEventListener("visibilitychange", () => {
+  resetDemo();
+  void update();
 });
 setPlaying(playing);
 void update();

@@ -38,14 +38,7 @@ def light_map(layout: Layout) -> dict[str, list[str | None]]:
     return mapping
 
 
-def preview(
-    layout: Layout, scene: str, elapsed: float, percent: float, overrides: EffectMap | None = None
-) -> dict:
-    conditions = active_conditions(SCENES[scene])
-    state = primary_state(conditions)
-    effects = {zone.name: resolve_effect(state, zone, overrides) for zone in layout.zones}
-    progress = percent / 100 if state is State.PRINTING else None
-    frames = render_zones(layout, effects, elapsed, progress=progress)
+def _preview_devices(layout, frames):
     routed = layout.route(frames)
     devices = []
     for device in layout.devices:
@@ -56,7 +49,20 @@ def preview(
                 rgb = (max(rgb),) * 3
             pixels.append(hex_colour(rgb) if rgb is not None else None)
         devices.append({"name": device.name, "kind": device.kind, "pixels": pixels})
-    return {
+    return devices
+
+
+def preview(
+    layout: Layout, scene: str, elapsed: float, percent: float, overrides: EffectMap | None = None,
+    *, count: int = 1,
+) -> dict:
+    conditions = active_conditions(SCENES[scene])
+    state = primary_state(conditions)
+    effects = {zone.name: resolve_effect(state, zone, overrides) for zone in layout.zones}
+    progress = percent / 100 if state is State.PRINTING else None
+    frames = render_zones(layout, effects, elapsed, progress=progress)
+    devices = _preview_devices(layout, frames)
+    result = {
         "state": state,
         "conditions": sorted(conditions),
         "zones": [
@@ -74,6 +80,17 @@ def preview(
         ],
         "devices": devices,
     }
+    if count > 1:
+        samples = [devices]
+        previous = frames
+        for index in range(1, count):
+            current = render_zones(layout, effects, elapsed + index / 30, progress=progress)
+            if current != previous:
+                devices = _preview_devices(layout, current)
+            samples.append(devices)
+            previous = current
+        result["frames"] = samples
+    return result
 
 
 def handler_for(
@@ -270,12 +287,7 @@ def handler_for(
                     {"error": "Invalid layout, scene, time, progress or draft."}, 400
                 )
                 return
-            frame = preview(layout, scene, elapsed, percent, overrides)
-            if count > 1:
-                frame["frames"] = [frame["devices"]] + [
-                    preview(layout, scene, elapsed + index / 30, percent, overrides)["devices"]
-                    for index in range(1, count)
-                ]
+            frame = preview(layout, scene, elapsed, percent, overrides, count=count)
             self.json_response({**frame, "saved": sorted(saved)})
 
     return Handler

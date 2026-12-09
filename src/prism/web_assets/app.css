@@ -78,3 +78,18 @@ input[type=color],input[type=number]{width:100%;margin-top:5px;height:42px;backg
 .map-legend{margin-bottom:0}
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:420px){.demo-controls{grid-template-columns:minmax(0,1fr)}.feed{font-size:.75rem}}
+
+/* Keep navigation and instrument readings legible on small touch displays. */
+nav a{display:inline-flex;align-items:center;min-height:44px}
+nav a[aria-current=page]{box-shadow:inset 0 -2px var(--accent)}
+.chain-count,.pixel-details table,.row small{font-variant-numeric:tabular-nums}
+.chain-group{border-inline-start:2px solid #685581}
+.chain-label{font-weight:650;color:#d6cedf}
+.pixel-details thead{background:#211e2a;color:#d6cedf}
+main.shell{padding-bottom:24px}
+@media(max-width:540px){
+  .controls,.effect-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .controls select,.effect-grid select{min-width:0}
+  .preview-head{align-items:flex-start}
+  .chain-count{font-size:.78rem}
+}

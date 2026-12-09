@@ -84,8 +84,10 @@ function draw(data) {
     });
   });
 }
+let refreshTimer;
 async function refresh() {
-  if (!layout.value || pending || (!dirty && started === null)) return;
+  clearTimeout(refreshTimer);
+  if (document.hidden || !layout.value || pending || (!dirty && started === null)) return;
   pending = true;
   dirty = false;
   const query = new URLSearchParams({layout: layout.value, scene: scene.value,
@@ -100,6 +102,7 @@ async function refresh() {
   } finally {
     pending = false;
     if (dirty) void refresh();
+    else if (started !== null && !document.hidden) refreshTimer = setTimeout(refresh, 200);
   }
 }
 function change() {
@@ -174,7 +177,7 @@ play.addEventListener("click", () => {
   dirty = true;
   void refresh();
 });
-setInterval(refresh, 200);
+document.addEventListener("visibilitychange", refresh);
 
 function updateLayouts(options, initial = false) {
   const previous = layout.value;

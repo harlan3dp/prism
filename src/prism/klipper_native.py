@@ -93,6 +93,9 @@ class PrismLED:
         self.state = State.STARTUP
         self.conditions = {State.STARTUP}
         self.fault = None
+        self.effects = {}
+        self.last_frames = None
+        self.routed = {}
         self.state_started = 0.0
         self.deadline = self.reactor.NEVER
         self.names = tuple(config.getlist("devices"))
@@ -326,24 +329,27 @@ class PrismLED:
                 state = State.STARTUP
             if state is not State.PRINTING:
                 self.conditions = self.conditions | {state}
-        if state != self.state:
+        state_changed = state != self.state
+        if state_changed:
             self.state = state
             self.state_started = eventtime
 
-        routed = {}
         if self.layout:
-            effects = {
-                zone.name: resolve_effect(state, zone, self.profiles, animate=self.animate)
-                for zone in self.layout.zones
-            }
+            if state_changed or not self.effects:
+                self.effects = {
+                    zone.name: resolve_effect(state, zone, self.profiles, animate=self.animate)
+                    for zone in self.layout.zones
+                }
             progress = (snapshot.progress or 0.0) if state is State.PRINTING else None
             frames = render_zones(
                 self.layout,
-                effects,
+                self.effects,
                 eventtime - self.state_started if self.animate else 0.0,
                 progress=progress,
             )
-            routed = output_frame(self.layout, frames)
+            if frames != self.last_frames:
+                self.routed = output_frame(self.layout, frames)
+                self.last_frames = frames
 
         # One changed chain per tick, shared across all MCUs, in round-robin order.
         for _ in self.outputs:
@@ -357,7 +363,7 @@ class PrismLED:
                 pixels, hold = manual
                 self.hold_until[name] = eventtime + hold
             elif eventtime >= self.hold_until.get(name, 0.0):
-                pixels = routed.get(name, {})
+                pixels = self.routed.get(name, {})
             else:
                 continue
             if pixels and output.write(pixels):
