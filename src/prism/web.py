@@ -53,8 +53,13 @@ def _preview_devices(layout, frames):
 
 
 def preview(
-    layout: Layout, scene: str, elapsed: float, percent: float, overrides: EffectMap | None = None,
-    *, count: int = 1,
+    layout: Layout,
+    scene: str,
+    elapsed: float,
+    percent: float,
+    overrides: EffectMap | None = None,
+    *,
+    count: int = 1,
 ) -> dict:
     conditions = active_conditions(SCENES[scene])
     state = primary_state(conditions)
