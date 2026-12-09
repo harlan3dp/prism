@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from prism.effects import Pattern
 from prism.layout import DeviceKind, Layout, load_layout
+from prism.printer_profile import PrinterProfiles
 from prism.profiles import EffectMap, Profiles, decode_effect, encode_effect, resolve_effect
 from prism.simulator import DEFAULT_LAYOUT, SCENES, hex_colour, render_zones
 from prism.state import State, active_conditions, primary_state
@@ -25,6 +26,16 @@ ASSETS = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
 }
+
+
+def light_map(layout: Layout) -> dict[str, list[str | None]]:
+    mapping: dict[str, list[str | None]] = {
+        device.name: [None] * device.pixel_count for device in layout.devices
+    }
+    for zone in layout.zones:
+        for device, index in zone.pixels:
+            mapping[device][index - 1] = zone.name
+    return mapping
 
 
 def preview(
@@ -73,10 +84,28 @@ def handler_for(
     profiles = profiles if profiles is not None else Profiles()
     start = monotonic()
     demo_name = "voron-v2.4" if "voron-v2.4" in layouts else next(iter(layouts))
-    demo_cycle = ("idle", "heating", "gantry-levelling", "printing", "paused", "complete")
+    demo_cycle = (
+        "idle",
+        "heating",
+        "homing",
+        "gantry-levelling",
+        "bed-meshing",
+        "purging",
+        "printing",
+        "paused",
+        "complete",
+    )
+    demo_map = light_map(layouts[demo_name])
+
+    def available_layouts() -> tuple[dict[str, Layout], str | None]:
+        profile_name, profile = observer.profile if observer is not None else ("", None)
+        choices = dict(layouts)
+        if profile_name and profile is not None:
+            choices[profile_name] = profile
+        return choices, profile_name or None
 
     def profile_key(layout_name: str, scene: str, zone_name: str) -> tuple[State, str]:
-        layout = layouts[layout_name]
+        layout = available_layouts()[0][layout_name]
         if zone_name not in {zone.name for zone in layout.zones}:
             raise ValueError("Unknown zone.")
         return primary_state(active_conditions(SCENES[scene])), zone_name
@@ -105,8 +134,14 @@ def handler_for(
             self.write_response(status, "application/json", json.dumps(data).encode())
 
         def permitted(self) -> bool:
-            port = self.server.server_address[1]
-            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            hostname, _, port = self.headers.get("Host", "").partition(":")
+            # An SSH local forward can use a different loopback port from this server.
+            if hostname not in {"127.0.0.1", "localhost"} or not (
+                1 <= len(port) <= 5
+                and port.isascii()
+                and port.isdecimal()
+                and 0 < int(port) <= 65535
+            ):
                 self.json_response({"error": "Open Prism directly on localhost."}, 403)
                 return False
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -167,17 +202,23 @@ def handler_for(
                 )
                 return
             if url.path == "/api/options":
+                choices, active = available_layouts()
                 self.json_response(
                     {
                         "scenes": list(SCENES),
-                        "layouts": list(layouts),
+                        "layouts": list(choices),
+                        "active_layout": active,
+                        "default_layout": active or demo_name,
+                        "discovering_layout": observer is not None and active is None,
                         "patterns": list(Pattern),
                     }
                 )
                 return
             if url.path == "/api/live":
                 if observer is not None:
-                    self.json_response(observer.current())
+                    data = observer.current()
+                    layout = available_layouts()[0].get(data["layout"])
+                    self.json_response({**data, "light_map": light_map(layout) if layout else {}})
                 else:
                     elapsed = (monotonic() - start) % (8 * len(demo_cycle))
                     scene = demo_cycle[int(elapsed // 8)]
@@ -185,25 +226,36 @@ def handler_for(
                         layouts[demo_name], scene, elapsed % 8, 50, profiles.get(demo_name)
                     )
                     self.json_response(
-                        {**data, "mode": "demo", "layout": demo_name, "ready": True}
+                        {
+                            **data,
+                            "mode": "demo",
+                            "layout": demo_name,
+                            "ready": True,
+                            "light_map": demo_map,
+                            "scenes": list(SCENES),
+                            "cycle": demo_cycle,
+                        }
                     )
                 return
             if url.path != "/api/preview":
                 self.json_response({"error": "Not found."}, 404)
                 return
             try:
-                query = parse_qs(url.query, max_num_fields=5, keep_blank_values=True)
-                if set(query) - {"layout", "scene", "elapsed", "progress", "draft"} or any(
-                    len(value) != 1 for value in query.values()
-                ):
+                query = parse_qs(url.query, max_num_fields=6, keep_blank_values=True)
+                fields = {"layout", "scene", "elapsed", "progress", "draft", "frames"}
+                if set(query) - fields or any(len(value) != 1 for value in query.values()):
                     raise ValueError
                 name = query.get("layout", ["Demo"])[0]
-                layout = layouts[name]
+                layout = available_layouts()[0][name]
                 scene = query.get("scene", ["printing"])[0]
                 elapsed = float(query.get("elapsed", ["0"])[0])
                 percent = float(query.get("progress", ["50"])[0])
+                count = int(query.get("frames", ["1"])[0])
                 if scene not in SCENES or not (
-                    math.isfinite(elapsed) and 0 <= elapsed <= 86400 and 0 <= percent <= 100
+                    math.isfinite(elapsed)
+                    and 0 <= elapsed <= 86400
+                    and 0 <= percent <= 100
+                    and 1 <= count <= 30
                 ):
                     raise ValueError
                 overrides = profiles.get(name)
@@ -218,9 +270,13 @@ def handler_for(
                     {"error": "Invalid layout, scene, time, progress or draft."}, 400
                 )
                 return
-            self.json_response(
-                {**preview(layout, scene, elapsed, percent, overrides), "saved": sorted(saved)}
-            )
+            frame = preview(layout, scene, elapsed, percent, overrides)
+            if count > 1:
+                frame["frames"] = [frame["devices"]] + [
+                    preview(layout, scene, elapsed + index / 30, percent, overrides)["devices"]
+                    for index in range(1, count)
+                ]
+            self.json_response({**frame, "saved": sorted(saved)})
 
     return Handler
 
@@ -232,10 +288,17 @@ def main() -> None:
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     parser.add_argument("--effects", type=Path, default=config / "prism" / "effects.json")
     parser.add_argument("--observe", metavar="MOONRAKER_WS", help="read Moonraker LED telemetry")
-    parser.add_argument("--observed-layout", help="layout name used by the read-only observer")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--observed-layout", help="layout name used by the read-only observer")
+    profile.add_argument(
+        "--auto-layout",
+        type=Path,
+        metavar="CUSTOM_TOML",
+        help="match an observed LED inventory to --layout files or create this custom layout",
+    )
     args = parser.parse_args()
-    if bool(args.observe) != bool(args.observed_layout):
-        parser.error("--observe and --observed-layout must be used together")
+    if bool(args.observe) != bool(args.observed_layout or args.auto_layout):
+        parser.error("--observe requires either --observed-layout or --auto-layout")
     if not 0 <= args.port <= 65535:
         parser.error("port must be between 0 and 65535")
     layouts = {"Demo": DEFAULT_LAYOUT}
@@ -250,13 +313,21 @@ def main() -> None:
             target = urlsplit(args.observe)
             if target.scheme not in {"ws", "wss"} or not target.hostname:
                 parser.error("--observe must be a ws:// or wss:// Moonraker WebSocket URL")
-            if args.observed_layout not in layouts:
+            if args.observed_layout and args.observed_layout not in layouts:
                 parser.error(f"unknown observed layout {args.observed_layout!r}")
             from importlib.util import find_spec
 
             if find_spec("websockets") is None:
                 parser.error("install Prism with the moonraker extra to use --observe")
-            observer = Observer(args.observed_layout, layouts[args.observed_layout])
+            if args.auto_layout:
+                if args.auto_layout.suffix != ".toml" or args.auto_layout.stem in layouts:
+                    parser.error("--auto-layout requires a distinct custom .toml filename")
+                candidates = {name: layout for name, layout in layouts.items() if name != "Demo"}
+                observer = Observer(
+                    "", Layout((), ()), auto_profile=PrinterProfiles(candidates, args.auto_layout)
+                )
+            else:
+                observer = Observer(args.observed_layout, layouts[args.observed_layout])
         server = ThreadingHTTPServer(
             ("127.0.0.1", args.port), handler_for(layouts, profiles, observer)
         )

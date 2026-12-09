@@ -7,6 +7,7 @@ from time import monotonic
 
 from prism.klipper_led import read_rgbw
 from prism.layout import DeviceKind, Layout
+from prism.printer_profile import PrinterProfiles
 from prism.simulator import hex_colour
 from prism.state import Lifecycle, State, active_conditions, primary_state, to_snapshot
 
@@ -48,9 +49,11 @@ def reported_devices(layout: Layout, status: dict) -> list[dict]:
 
 
 class Observer:
-    def __init__(self, layout_name: str, layout: Layout) -> None:
-        self.layout_name = layout_name
-        self.layout = layout
+    def __init__(
+        self, layout_name: str, layout: Layout, *, auto_profile: PrinterProfiles | None = None
+    ) -> None:
+        self.profile = (layout_name, layout)
+        self.auto_profile = auto_profile
         self._latest: tuple[float, dict] | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -58,18 +61,22 @@ class Observer:
 
     def current(self) -> dict:
         with self._lock:
-            if self._latest and monotonic() - self._latest[0] < 4:
-                return self._latest[1]
+            if self._latest:
+                received, payload = self._latest
+                age = monotonic() - received
+                if age < 4:
+                    return {**payload, "age_seconds": int(age)}
         return self._payload("disconnected", [], {}, False)
 
     def _payload(self, state: str, conditions: list, status: dict, ready: bool) -> dict:
+        name, layout = self.profile
         return {
-            "layout": self.layout_name,
+            "layout": name,
             "state": state,
             "conditions": conditions,
             "mode": "moonraker",
             "ready": ready,
-            "devices": reported_devices(self.layout, status),
+            "devices": reported_devices(layout, status),
         }
 
     def _publish(self, payload: dict | None) -> None:
@@ -85,6 +92,7 @@ class Observer:
             MoonrakerError,
             list_printer_objects,
             query_status,
+            read_led_inventory,
             read_lifecycle,
         )
 
@@ -106,6 +114,31 @@ class Observer:
                         else:
                             if available is None:
                                 available = await list_printer_objects(rpc)
+                                if self.auto_profile is not None:
+                                    leds = await read_led_inventory(rpc, available)
+                                    if any(
+                                        str(event.get("method", "")).startswith("notify_klippy_")
+                                        for event in rpc.notifications
+                                    ):
+                                        available = None
+                                        rpc.notifications.clear()
+                                        self._publish(None)
+                                        continue
+                                    try:
+                                        self.profile = self.auto_profile.select(
+                                            {led.object_name: led.pixel_count for led in leds}
+                                        )
+                                    except (OSError, ValueError) as error:
+                                        self.profile = ("", Layout((), ()))
+                                        self._publish(
+                                            {
+                                                **self._payload("unknown", [], {}, False),
+                                                "profile_error": str(error),
+                                            }
+                                        )
+                                        available = None
+                                        await asyncio.sleep(interval)
+                                        continue
                             fields = {
                                 "print_stats": ["state"],
                                 "prism_led": ["state", "conditions", "fault"],
@@ -115,7 +148,7 @@ class Observer:
                                     device.name: [
                                         "value" if device.kind is DeviceKind.PWM else "color_data"
                                     ]
-                                    for device in self.layout.devices
+                                    for device in self.profile[1].devices
                                 },
                             }
                             status = await query_status(

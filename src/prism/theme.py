@@ -19,6 +19,7 @@ THEME = {
     State.HOMING: Effect(PULSE, (44, 110, 255)),
     State.GANTRY_LEVELLING: Effect(Pattern.SCANNER, (154, 60, 245)),
     State.BED_MESHING: Effect(PULSE, (130, 60, 245)),
+    State.PURGING: Effect(SOLID, (22, 190, 238)),
     State.Z_CALIBRATION: Effect(PULSE, (205, 95, 245)),
     State.PRINTING: Effect(SOLID, (255, 255, 255)),
     State.PAUSED: Effect(PULSE, (255, 157, 30)),

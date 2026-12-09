@@ -26,6 +26,7 @@ class Activity(StrEnum):
     HOMING = "homing"
     GANTRY_LEVELLING = "gantry-levelling"
     BED_MESHING = "bed-meshing"
+    PURGING = "purging"
     Z_CALIBRATION = "z-calibration"
     FILAMENT_CHANGE = "filament-change"
 
@@ -39,6 +40,7 @@ class State(StrEnum):
     HOMING = "homing"
     GANTRY_LEVELLING = "gantry-levelling"
     BED_MESHING = "bed-meshing"
+    PURGING = "purging"
     Z_CALIBRATION = "z-calibration"
     PRINTING = "printing"
     PAUSED = "paused"
@@ -72,6 +74,7 @@ PRIORITY = (
     State.BED_MESHING,
     State.GANTRY_LEVELLING,
     State.HOMING,
+    State.PURGING,
     State.PRINTING,
     State.CANCELLED,
     State.COMPLETE,

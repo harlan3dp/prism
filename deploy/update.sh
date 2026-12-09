@@ -35,15 +35,18 @@ if [[ $(git -C "$repo" branch --show-current) != main ]]; then
     exit 1
 fi
 
-source_ref=origin
 if [[ -n $bundle ]]; then
     bundle_dir=$(cd -- "$(dirname -- "$bundle")" && pwd -P)
     source_ref="$bundle_dir/$(basename -- "$bundle")"
     git -C "$repo" bundle verify "$source_ref"
+else
+    remote=$(git -C "$repo" config --get branch.main.remote || true)
+    source_ref=${remote:-origin}
 fi
 if ! git -C "$repo" fetch --no-tags -- "$source_ref" refs/heads/main; then
     if [[ -z $bundle ]]; then
-        printf 'Could not fetch origin/main. Check GitHub access or use --bundle.\n' >&2
+        printf 'Could not fetch main from %s. Check GitHub access or use --bundle.\n' \
+            "$source_ref" >&2
     fi
     exit 1
 fi

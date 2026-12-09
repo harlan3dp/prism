@@ -48,6 +48,9 @@ layout: /home/pi/.config/prism/voron-v2.4.toml
 # effects: /home/pi/.config/prism/effects.json
 # animate: True
 # update_interval: 0.5
+# track_gantry_levelling: True
+# track_bed_meshing: True
+# purge_macro: PURGE_LINE
 ```
 
 The layout's devices must match the allowlist. Pixel counts and any declared
@@ -95,13 +98,39 @@ place. Query `objects/query` for `prism_led` and the NeoPixel object's
 The reactor detects job state and progress from Klipper's print objects,
 heating and cooling from heater targets and temperatures, and homing and
 probing from Klipper events. A heater at least 2 °C below its target can show
-the heating effect during `PRINT_START`. For an active print, Prism gives
-printing priority once Klipper reports positive print duration or Prism
-observes a fresh `PRISM_PRINT_START_DONE` signal. That priority persists
-through pause and resume. Manual heating while idle still uses the heating
-effect. Klipper's standard QGL
-publishes whether adjustment has been applied. Its probe moves emit the
-shared homing events, so Prism shows the homing effect during those moves.
+the heating effect during `PRINT_START`. If the
+[`PRISM_PRINT_START_DONE` macro](../../README.md#hand-off-lighting-after-print_start) is
+configured, call it at the end of every print-start path. Prism waits for a
+fresh signal before showing the printing effect, including when a purge starts
+Klipper's print clock. When the heaters are at temperature and no higher
+priority activity is active, Prism shows the startup effect while it waits.
+Without the macro, Prism uses the heater status and Klipper's print clock.
+Printing priority over heating persists through pause and resume. Manual
+heating while idle still uses the heating effect.
+
+For a printer that uses `QUAD_GANTRY_LEVEL`, enable `track_gantry_levelling`
+and replace `QUAD_GANTRY_LEVEL` with `PRISM_QUAD_GANTRY_LEVEL` where you want
+levelling lighting, such as in `PRINT_START`. Keep the same arguments. The
+Prism command runs the configured QGL command and keeps the purple scanner
+active across probes, travel and retries. When the command returns or fails,
+Prism resumes its usual state selection. Direct `QUAD_GANTRY_LEVEL` calls
+still show the homing effect during individual probe moves.
+
+Enable `track_bed_meshing` and use `PRISM_BED_MESH_CALIBRATE` in place of
+`BED_MESH_CALIBRATE` to show the **Bed meshing** effect for the whole command.
+For a purge macro, set `purge_macro` to its existing Klipper command name and
+call `PRISM_PURGE` in place of that command. Both wrappers forward the original
+arguments and clear the activity when the command returns or fails. Use them
+as separate steps in `PRINT_START`. Keep the print-start handoff after all
+startup steps. The **Purging** and **Bed meshing** scenes can be previewed in
+the editor before configuring the wrappers. A purge macro that queues moves
+and returns immediately can finish its lighting phase while those moves are
+still buffered.
+
+The web dashboard's `--observe` mode shows **Gantry levelling** and the
+reported LED colours. The lighting editor can preview and save effects for
+this scene. Set `effects` to the saved profile path and restart Klipper while
+idle to load edits. See [web preview setup](../../WEB_PREVIEW.md).
 The live endpoint works independently of the activity label. [Klipper status reference](https://www.klipper3d.org/Status_Reference.html)
 
 Prism offers at most one changed-chain send per timer tick across all configured
@@ -124,6 +153,9 @@ commands. The suite also uses loopback HTTP and WebSocket servers.
 ```bash
 PRISM_TEST_KLIPPER="$HOME/klipper" PYTHONDONTWRITEBYTECODE=1 python -m pytest -q
 ```
+
+[GitHub CI](../../.github/workflows/ci.yml) runs this contract on Python 3.11
+and 3.14 against the pinned public Klipper revision from the V0 bench checks.
 
 After the software tests pass, try one dim LED update while idle. Then
 repeat while `PRINT_START`, a heater wait, homing and QGL run under their

@@ -6,6 +6,8 @@ const [zone, colour, pattern, speed, brightness, brightnessValue, fields, effect
   ["zone", "colour", "pattern", "speed", "brightness", "brightness-value", "effect-fields",
     "effect-status", "edit-notice"].map($);
 let draft = null, setup = "", saving = false;
+let layoutSelected = false;
+const requestedLayout = new URLSearchParams(location.search).get("layout");
 const baseNotice = "Saved effects stay on this computer. The web interface never sends LED commands.";
 let started = null, elapsed = 0, pending = false, dirty = true, latest, structure = "";
 const title = name => name.replaceAll("-", " ").replace(/^./, letter => letter.toUpperCase());
@@ -107,6 +109,7 @@ function change() {
   void refresh();
 }
 for (const control of [scene, layout]) control.addEventListener("change", () => {
+  if (control === layout) layoutSelected = true;
   draft = null;
   latest = null;
   fields.disabled = true;
@@ -172,16 +175,47 @@ play.addEventListener("click", () => {
   void refresh();
 });
 setInterval(refresh, 200);
+
+function updateLayouts(options, initial = false) {
+  const previous = layout.value;
+  const defaultLayout = options.default_layout ?? options.active_layout ??
+    (options.layouts.includes("voron-v2.4") ? "voron-v2.4" : options.layouts[0]);
+  const followDashboard = initial || (!layoutSelected && !draft && !saving);
+  layout.replaceChildren(...options.layouts.map(name => new Option(
+    name === options.active_layout ? `${title(name)} · This printer` : title(name), name
+  )));
+  if (followDashboard && options.layouts.includes(requestedLayout)) {
+    layout.value = requestedLayout;
+  } else if (followDashboard) {
+    layout.value = defaultLayout;
+  } else {
+    layout.value = options.layouts.includes(previous) ? previous : defaultLayout;
+  }
+  if (layout.value !== previous) change();
+}
+
+async function waitForLayout() {
+  try {
+    const options = await get("/api/options");
+    if (!options.discovering_layout) {
+      updateLayouts(options);
+      return;
+    }
+  } catch {
+    // Keep the editor usable with the supplied demo layouts while discovery retries.
+  }
+  setTimeout(waitForLayout, 2000);
+}
+
 async function init() {
   try {
     const options = await get("/api/options");
     for (const name of options.patterns) pattern.add(new Option(title(name), name));
-    for (const name of options.layouts) layout.add(new Option(title(name), name));
     for (const name of options.scenes) scene.add(new Option(title(name), name));
-    layout.value = options.layouts.includes("voron-v2.4") ? "voron-v2.4" : options.layouts[0];
     scene.value = "printing";
+    updateLayouts(options, true);
     layout.disabled = scene.disabled = play.disabled = false;
-    change();
+    if (options.discovering_layout) setTimeout(waitForLayout, 2000);
   } catch { showError("Unable to load the local simulator. Reload once Prism is running."); }
 }
 void init();

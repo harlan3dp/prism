@@ -10,7 +10,9 @@ UPDATE = Path(__file__).resolve().parents[1] / "deploy/update.sh"
 @pytest.mark.skipif(
     not (shutil.which("git") and shutil.which("bash")), reason="Git and Bash required"
 )
-@pytest.mark.parametrize("source", ["origin", "bundle", "missing_remote", "conflict"])
+@pytest.mark.parametrize(
+    "source", ["origin", "upstream", "no_tracking_remote", "bundle", "missing_remote", "conflict"]
+)
 def test_fast_forward_update_preserves_local_service_edits(tmp_path, source) -> None:
     upstream = tmp_path / "upstream"
     upstream.mkdir()
@@ -43,6 +45,10 @@ def test_fast_forward_update_preserves_local_service_edits(tmp_path, source) -> 
     git(upstream, "commit", "-qm", "update")
 
     args = ["bash", str(checkout / "deploy/update.sh"), "--venv", str(venv)]
+    if source == "upstream":
+        git(checkout, "remote", "rename", "origin", "upstream")
+    if source == "no_tracking_remote":
+        git(checkout, "branch", "--unset-upstream")
     if source in {"bundle", "missing_remote"}:
         git(checkout, "remote", "set-url", "origin", str(tmp_path / "unavailable"))
     if source == "bundle":
@@ -53,7 +59,7 @@ def test_fast_forward_update_preserves_local_service_edits(tmp_path, source) -> 
     result = subprocess.run(args, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert local_service.read_text(encoding="utf-8") == "printer settings\n"
     install_record = checkout / "deploy/installed-venv"
-    if source in {"origin", "bundle"}:
+    if source in {"origin", "upstream", "no_tracking_remote", "bundle"}:
         assert result.returncode == 0, result.stderr
         assert git(checkout, "rev-parse", "HEAD") == git(upstream, "rev-parse", "HEAD")
         assert install_record.read_text(encoding="utf-8").strip() == str(venv)

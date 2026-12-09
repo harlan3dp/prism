@@ -135,7 +135,7 @@ class Printer:
         }
 
     def lookup_object(self, name, default=None):
-        assert name != "gcode", "Native lighting must never access the G-code dispatcher"
+        assert name != "gcode" or name in self.objects, "G-code integration must be opt-in"
         return self.objects.get(name, default)
 
     def get_start_args(self):
@@ -153,6 +153,8 @@ class Printer:
     def event(self, name, *args):
         for handler in self.handlers.get(name, []):
             handler(*args)
+
+    send_event = event
 
     def ready(self):
         self.state = "ready"
@@ -352,15 +354,21 @@ def test_actual_klipper_neopixel_and_webhook_contract(monkeypatch):
 
     strip.neopixel_update_cmd = strip.neopixel_send_cmd = SimpleNamespace(send=send)
     dispatcher = gcode.GCodeDispatch(printer)
+    printer.objects["gcode"] = dispatcher
     path = Path(__file__).resolve().parents[1] / "deploy" / "klipper" / "prism_led.py"
     spec = importlib.util.spec_from_file_location("extras.prism_led", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.load_config(Config(printer))
+    extension = module.load_config(
+        Config(
+            printer, track_gantry_levelling=True, track_bed_meshing=True, purge_macro="PURGE_LINE"
+        )
+    )
     printer.ready()
 
-    def run_move(_):
+    def run_move(gcmd):
         assert dispatcher.get_mutex().test()
+        assert gcmd.get_int("RETRIES") == 2
         request = webhooks.WebRequest(
             None,
             json.dumps(
@@ -375,15 +383,79 @@ def test_actual_klipper_neopixel_and_webhook_contract(monkeypatch):
         assert request.finish()["result"] == {"accepted": True}
         assert calls == []
         printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "gantry-levelling"
         assert dispatcher.get_mutex().test()
         assert strip.color_data == bytearray((0, 255, 0))
 
     dispatcher.register_command("QUAD_GANTRY_LEVEL", run_move)
-    dispatcher.run_script("QUAD_GANTRY_LEVEL")
+    dispatcher.run_script("PRISM_QUAD_GANTRY_LEVEL RETRIES=2")
     assert helper.get_status()["color_data"] == [RED]
     assert len(calls) == 2
     assert all(clocks["reqclock"] == neopixel.BACKGROUND_PRIORITY_CLOCK for _, clocks in calls)
     assert calls[-1][1]["minclock"] == 0
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "idle"
+
+    def check_phase(gcmd):
+        assert gcmd.get_int("SPEED") == 42
+        printer.reactor.run_timer()
+        expected = {"BED_MESH_CALIBRATE": "bed-meshing", "PURGE_LINE": "purging"}
+        assert extension.get_status(0)["state"] == expected[gcmd.get_command()]
+
+    dispatcher.register_command("BED_MESH_CALIBRATE", check_phase)
+    dispatcher.register_command("PURGE_LINE", check_phase)
+    for command in ("PRISM_BED_MESH_CALIBRATE", "PRISM_PURGE"):
+        dispatcher.run_script(f"{command} SPEED=42")
+        printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "idle"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_gantry_levelling_scans_between_probes_and_clears_on_exit(tmp_path, fails):
+    layout = tmp_path / "levelling.toml"
+    layout.write_text(
+        f'[devices."{DEVICE}"]\npixel_count = 4\n'
+        f'[[zones.bar.segments]]\ndevice = "{DEVICE}"\npixels = ["1-4"]\n'
+    )
+    strip = NeoPixel()
+    strip.color_map = [(i * 3 + c, (i, c)) for i in range(4) for c in range(3)]
+    strip.led_helper.led_count = 4
+    strip.led_helper.led_state = [OFF] * 4
+    printer = Printer(strip)
+    commands = {}
+
+    def run_qgl(command):
+        assert command == "QUAD_GANTRY_LEVEL RETRIES=2"
+        move = object()
+        printer.event("homing:homing_move_begin", move)
+        printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "gantry-levelling"
+        first_frame = strip.calls[-1]
+        assert first_frame == ((0.6, 0.24, 0.96, 0), OFF, OFF, OFF)
+        printer.event("homing:homing_move_end", move)
+        printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "gantry-levelling"
+        assert strip.calls[-1] != first_frame
+        if fails:
+            raise CommandError("Probe failed")
+
+    printer.objects["gcode"] = SimpleNamespace(
+        register_command=lambda name, func, **_: commands.update({name: func}),
+        run_script_from_command=run_qgl,
+    )
+    extension = load_extension(
+        Config(printer, layout=str(layout), track_gantry_levelling=True), NeoPixel
+    )
+    printer.ready()
+    handler = commands["PRISM_QUAD_GANTRY_LEVEL"]
+    args = SimpleNamespace(get_raw_command_parameters=lambda: "RETRIES=2")
+    if fails:
+        with pytest.raises(CommandError, match="Probe failed"):
+            handler(args)
+    else:
+        handler(args)
+    printer.reactor.run_timer()
+    assert extension.get_status(0)["state"] == "idle"
 
 
 def test_disabled_animations_hold_the_same_frame(layout_file):
@@ -478,7 +550,8 @@ def test_heating_colours_follow_targets_without_a_macro_signal(layout_file, job)
 
 @pytest.mark.parametrize("completion", ["print_duration", "macro"])
 def test_printing_keeps_priority_after_startup(layout_file, completion):
-    printer = Printer(NeoPixel())
+    strip = NeoPixel()
+    printer = Printer(strip)
     handoff = {"sequence": 7}
     if completion == "macro":
         from prism.state import PRINT_START_OBJECT
@@ -493,11 +566,26 @@ def test_printing_keeps_priority_after_startup(layout_file, completion):
     assert extension.get_status(0)["state"] == "heating"
 
     if completion == "macro":
+        printer.heater["temperature"] = 100
+        printer.reactor.run_timer()
+        status = extension.get_status(0)
+        assert status["state"] == "startup"
+        assert "startup" in status["conditions"]
+        assert strip.calls[-1][0] != (1, 1, 1, 0)
+
+        # Extrusion during a purge can start Klipper's clock before the handoff.
+        printer.print_duration = 1.0
+        printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "startup"
+        printer.heater["temperature"] = 97
+        printer.reactor.run_timer()
+        assert extension.get_status(0)["state"] == "heating"
         handoff["sequence"] += 1
     else:
         printer.print_duration = 1.0
     printer.reactor.run_timer()
     assert extension.get_status(0)["state"] == "printing"
+    assert strip.calls[-1][0] == (1, 1, 1, 0)
 
     printer.job = "paused"
     printer.reactor.run_timer()

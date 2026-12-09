@@ -29,6 +29,7 @@ SCENES = {
     "homing": PrinterSnapshot(READY, activity=Activity.HOMING),
     "gantry-levelling": PrinterSnapshot(READY, activity=Activity.GANTRY_LEVELLING),
     "bed-meshing": PrinterSnapshot(READY, activity=Activity.BED_MESHING),
+    "purging": PrinterSnapshot(READY, job=Job.PRINTING, activity=Activity.PURGING),
     "z-calibration": PrinterSnapshot(READY, activity=Activity.Z_CALIBRATION),
     "printing": PrinterSnapshot(READY, job=Job.PRINTING, heating=True, progress=0.5),
     "paused": PrinterSnapshot(READY, job=Job.PAUSED),

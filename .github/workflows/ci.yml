@@ -1,0 +1,43 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install Prism and test dependencies
+        run: python -m pip install -e '.[dev,moonraker]'
+      - name: Check Python and shell files
+        run: |
+          ruff check .
+          ruff format --check .
+          bash -n deploy/install.sh
+          bash -n deploy/update.sh
+      - name: Fetch Klipper for the native driver contract test
+        run: |
+          # Public base revision from the V0 bench checks.
+          klipper_ref=ca8230d505b7ba7fd225bfa6ed9655bc4520e805
+          klipper_checkout="$RUNNER_TEMP/klipper"
+          git init -q "$klipper_checkout"
+          git -C "$klipper_checkout" fetch -q --depth=1 https://github.com/Klipper3d/klipper.git "$klipper_ref"
+          git -C "$klipper_checkout" checkout -q --detach FETCH_HEAD
+      - name: Run tests
+        env:
+          PRISM_TEST_KLIPPER: ${{ runner.temp }}/klipper
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -m pytest -q

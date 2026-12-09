@@ -1,8 +1,10 @@
 """Prism's opt-in Klipper reactor backend for stock NeoPixel objects."""
 
 import logging
+import re
 from collections import deque
 from dataclasses import replace
+from functools import partial
 from math import isfinite
 from pathlib import Path
 
@@ -83,6 +85,7 @@ class PrismLED:
         self.pending = {}
         self.hold_until = {}
         self.homing_moves = set()
+        self.activity = None
         self.status_objects = {}
         self.heater_names = []
         self.start_handoff = PrintStartHandoff()
@@ -107,6 +110,9 @@ class PrismLED:
                 neopixel_target(name)
             layout_path = config.get("layout", None)
             effects_path = config.get("effects", None)
+            purge_macro = config.get("purge_macro", None)
+            if purge_macro and not re.fullmatch(r"[A-Z_][A-Z_0-9]*", purge_macro):
+                raise ValueError("purge_macro must be an uppercase Klipper macro name")
             if effects_path and not layout_path:
                 raise ValueError("effects requires a Prism layout")
             if layout_path:
@@ -131,6 +137,16 @@ class PrismLED:
         self.printer.register_event_handler("homing:home_rails_begin", self._homing_begin)
         self.printer.register_event_handler("homing:home_rails_end", self._homing_end)
         self.printer.register_event_handler("gcode:command_error", self.homing_moves.clear)
+        if config.getboolean("track_gantry_levelling", False):
+            self._register_activity(
+                "PRISM_QUAD_GANTRY_LEVEL", "QUAD_GANTRY_LEVEL", Activity.GANTRY_LEVELLING
+            )
+        if config.getboolean("track_bed_meshing", False):
+            self._register_activity(
+                "PRISM_BED_MESH_CALIBRATE", "BED_MESH_CALIBRATE", Activity.BED_MESHING
+            )
+        if purge_macro:
+            self._register_activity("PRISM_PURGE", purge_macro, Activity.PURGING)
 
     def _ready(self):
         now = self.reactor.monotonic()
@@ -176,12 +192,30 @@ class PrismLED:
     def _homing_end(self, move, *args):
         self.homing_moves.discard(move)
 
+    def _register_activity(self, wrapper, command, activity):
+        gcode = self.printer.lookup_object("gcode")
+        gcode.register_command(
+            wrapper,
+            partial(self._run_activity, gcode, command, activity),
+            desc=f"Run {command} with Prism lighting",
+        )
+
+    def _run_activity(self, gcode, command, activity, gcmd):
+        if self.activity is not None:
+            raise gcmd.error("Prism activity wrappers cannot be nested")
+        self.activity = activity
+        try:
+            gcode.run_script_from_command(f"{command} {gcmd.get_raw_command_parameters()}")
+        finally:
+            self.activity = None
+
     def _stop(self, *args):
         self.outputs.clear()
         self.device_order.clear()
         self.pending.clear()
         self.hold_until.clear()
         self.homing_moves.clear()
+        self.activity = None
         self.start_handoff = PrintStartHandoff()
         self.print_started = False
         self.reactor.update_timer(self.timer, self.reactor.NEVER)
@@ -253,7 +287,7 @@ class PrismLED:
                 buffer = toolhead.get("print_time", 0.0) - toolhead.get(
                     "estimated_print_time", 0.0
                 )
-                if self.homing_moves or buffer > MOTION_BUFFER:
+                if self.activity or self.homing_moves or buffer > MOTION_BUFFER:
                     interval = max(interval, MOTION_INTERVAL)
                 self._render_and_send(eventtime, status)
         except Exception as error:
@@ -268,24 +302,30 @@ class PrismLED:
 
     def _render_and_send(self, eventtime, status):
         snapshot = to_snapshot(status, self.heater_names)
-        if self.homing_moves:
+        if self.activity is not None:
+            snapshot = replace(snapshot, activity=self.activity)
+        elif self.homing_moves:
             snapshot = replace(snapshot, activity=Activity.HOMING)
         self.conditions = active_conditions(snapshot)
         state = primary_state(self.conditions)
-        # Klipper starts the print clock at extrusion. The explicit handoff may come earlier.
-        handed_off = self.start_handoff.observe(snapshot)
         duration = status.get("print_stats", {}).get("print_duration")
         has_print_time = type(duration) in (int, float) and isfinite(duration)
-        self.print_started = snapshot.job in ACTIVE_JOBS and (
-            self.print_started or handed_off or (has_print_time and duration > 0)
+        uses_handoff = PRINT_START_OBJECT in self.status_objects
+        startup_complete = (
+            self.start_handoff.observe(snapshot)
+            if uses_handoff
+            else has_print_time and duration > 0
         )
-        if (
-            state is State.PRINTING
-            and snapshot.heating
-            and has_print_time
-            and not self.print_started
-        ):
-            state = State.HEATING
+        self.print_started = snapshot.job in ACTIVE_JOBS and (
+            self.print_started or startup_complete
+        )
+        if state is State.PRINTING and not self.print_started:
+            if snapshot.heating and (uses_handoff or has_print_time):
+                state = State.HEATING
+            elif uses_handoff:
+                state = State.STARTUP
+            if state is not State.PRINTING:
+                self.conditions = self.conditions | {state}
         if state != self.state:
             self.state = state
             self.state_started = eventtime

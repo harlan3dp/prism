@@ -53,3 +53,28 @@ input[type=color],input[type=number]{width:100%;margin-top:5px;height:42px;backg
 #notice:not([hidden]){margin:0 0 12px} [hidden]{display:none!important}
 @media(max-width:720px){.effect-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:420px){nav a{padding:5px;font-size:.74rem}}
+
+/* Dashboard light map */
+.map-layout,.feed{margin:4px 0 0;color:var(--muted);font-size:.85rem}
+.feed{display:grid;justify-items:end;gap:4px;text-align:right}
+#freshness{font-variant-numeric:tabular-nums}
+#freshness:empty{display:none}
+.demo-controls{display:grid;grid-template-columns:minmax(0,240px) auto;justify-content:start;align-items:end;gap:12px;margin-bottom:18px}
+.demo-controls[hidden]{display:none}
+.demo-controls :is(.select,.btn){min-height:44px}
+.light-chain{border-top:1px solid var(--line);padding:14px 0 0;min-width:0}
+.chain-heading{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 16px}
+.chain-heading h3{font:650 .98rem/1.4 system-ui,sans-serif;margin:0;overflow-wrap:anywhere}
+.chain-count,.chain-label{color:var(--muted);font-size:.81rem}
+.chain-map{display:flex;flex-wrap:wrap;gap:10px 16px;margin:10px 0 3px}
+.chain-group{min-width:0;max-width:100%;padding:8px 10px 10px;background:#13121a;border-radius:6px}
+.chain-label{margin:0 0 7px;overflow-wrap:anywhere}
+.chain-map .pixel{width:14px;height:14px}
+.chain-map .pixel.off,.map-legend .legend{border:1px dashed #a399b3;background:transparent}
+.pixel-details summary{cursor:pointer;color:var(--accent);width:fit-content;min-height:44px;padding:10px 4px}
+.pixel-details table{width:100%;border-collapse:collapse;text-align:left;font-size:.83rem;table-layout:auto;margin-bottom:8px}
+.pixel-details :is(th,td){padding:6px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.pixel-details td:nth-child(3){font-family:ui-monospace,monospace}
+.map-legend{margin-bottom:0}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:420px){.demo-controls{grid-template-columns:minmax(0,1fr)}.feed{font-size:.75rem}}

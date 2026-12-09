@@ -1,0 +1,17 @@
+[Unit]
+Description=Prism local lighting dashboard and profile editor
+Wants=network-online.target
+After=network-online.target moonraker.service
+
+[Service]
+Type=exec
+User=pi
+WorkingDirectory=/home/pi/prism
+EnvironmentFile=-/home/pi/.config/prism/moonraker.env
+ExecStart=/home/pi/.local/share/prism/venv/bin/python -m prism.web --observe ws://127.0.0.1:7125/websocket --layout layouts/voron-v0.toml --layout layouts/voron-v2.4.toml --auto-layout /home/pi/.config/prism/custom.toml --effects /home/pi/.config/prism/effects.json
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

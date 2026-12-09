@@ -12,18 +12,23 @@
   </div></header>
   <main class="shell">
     <div class="intro">
-      <p class="eyebrow">PRINTER / OUTPUT</p><h1>LED dashboard</h1>
+      <h1>LED dashboard</h1>
       <p id="description">Waiting for the local status feed.</p>
     </div>
     <section class="preview" aria-labelledby="dashboard-title">
       <div class="preview-head">
-        <div><p class="eyebrow" id="layout">PRINTER LAYOUT</p><h2 id="dashboard-title">Current LEDs</h2></div>
-        <span class="tag" id="source">CONNECTING</span>
+        <div><h2 id="dashboard-title">Light map</h2><p id="layout" class="map-layout"></p></div>
+        <div class="feed"><span class="tag badge" id="source">Connecting</span><span id="freshness"></span></div>
       </div>
       <div class="status"><span id="state" class="state">Loading…</span><span id="conditions"></span></div>
-      <p id="notice" class="hint" role="status" hidden></p>
+      <p id="announcement" class="visually-hidden" role="status" aria-atomic="true"></p>
+      <p id="notice" class="hint" hidden></p>
+      <div class="demo-controls" id="demo-controls" hidden>
+        <label>Demo scene <select id="demo-scene" class="select"></select></label>
+        <button id="demo-play" class="btn" type="button">Pause animation</button>
+      </div>
       <div id="rows" class="rows"></div>
-      <p class="hint"><span class="legend" aria-hidden="true"></span> Outlined pixels have no current reading. Tooltips show the reported white-channel level where available.</p>
+      <p class="hint map-legend"><span class="legend" aria-hidden="true"></span> Dashed pixels have no reading. Pixels are shown in wiring order.</p>
     </section>
     <p><a class="text-link" href="/edit">Open the lighting editor →</a></p>
   </main>

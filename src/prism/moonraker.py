@@ -125,25 +125,7 @@ async def discover_leds(url: str, api_key: str | None = None) -> tuple[KlipperLE
                 raise MoonrakerError(
                     f"Klipper is {lifecycle}. LED discovery requires it to be ready."
                 )
-            names = sorted(
-                name
-                for name in await list_printer_objects(rpc)
-                if name.partition(" ")[0] in LED_OBJECT_TYPES and name.partition(" ")[2]
-            )
-            if not names:
-                return ()
-            result = await rpc.call(
-                "printer.objects.query", objects={name: ["color_data"] for name in names}
-            )
-            status = result.get("status")
-            if not isinstance(status, dict):
-                raise MoonrakerError("LED query did not return printer status")
-            cache: dict[str, dict[str, Any]] = {}
-            merge_status(cache, status)
-            return tuple(
-                KlipperLED(name, led_pixel_count(cache.get(name, {}).get("color_data")))
-                for name in names
-            )
+            return await read_led_inventory(rpc, await list_printer_objects(rpc))
     except InvalidURI as error:
         raise MoonrakerError("expected a ws:// or wss:// Moonraker WebSocket URL") from error
     except InvalidStatus as error:
@@ -152,6 +134,16 @@ async def discover_leds(url: str, api_key: str | None = None) -> tuple[KlipperLE
         raise MoonrakerError(
             f"LED discovery could not reach Moonraker ({type(error).__name__})"
         ) from error
+
+
+async def read_led_inventory(rpc: JsonRpc, objects: set[str]) -> tuple[KlipperLED, ...]:
+    names = sorted(
+        name for name in objects if name.partition(" ")[0] in LED_OBJECT_TYPES and " " in name
+    )
+    status = await query_status(rpc, {name: ["color_data"] for name in names}) if names else {}
+    return tuple(
+        KlipperLED(name, led_pixel_count(status.get(name, {}).get("color_data"))) for name in names
+    )
 
 
 def led_pixel_count(colours: object) -> int | None:

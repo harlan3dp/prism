@@ -38,10 +38,21 @@ def test_loopback_http_preview_and_validation():
             assert b"Lighting lab" in request("/edit")
             assert b"function draw" in request("/app.js")
             assert "gantry-levelling" in json.loads(request("/api/options"))["scenes"]
+            levelling = json.loads(request("/api/preview?scene=gantry-levelling"))
+            assert levelling["state"] == "gantry-levelling"
+            assert levelling["zones"][0]["pattern"] == "scanner"
+            assert levelling["zones"][0]["pixels"][0] == "#9A3CF5"
+            burst = json.loads(request("/api/preview?scene=gantry-levelling&frames=30"))
+            assert len(burst["frames"]) == 30
+            assert burst["frames"][0] == levelling["devices"]
+            assert burst["frames"][7] == burst["frames"][0]
+            assert burst["frames"][8] != burst["frames"][7]
+            request("/api/preview?frames=31", 400)
             assert json.loads(request("/api/preview?scene=paused"))["state"] == "paused"
             for invalid in ("layout=bad", "progress=nan", "elapsed=inf", "scene=idle&scene=error"):
                 request("/api/preview?" + invalid, 400)
             request("/", 403, {"Host": "not-local.example"})
+            request("/", headers={"Host": "127.0.0.1:9876"})
             request("/", 403, {"Sec-Fetch-Site": "cross-site"})
             request("/pyproject.toml", 404)
         finally:
@@ -77,7 +88,11 @@ def test_web_saves_and_reloads_only_valid_local_effects(tmp_path):
             return response.status, json.loads(response.read())
 
         try:
-            assert call("/api/live")[1]["mode"] == "demo"
+            live = call("/api/live")[1]
+            assert live["mode"] == "demo"
+            assert call("/api/options")[1]["default_layout"] == live["layout"]
+            assert "gantry-levelling" in live["scenes"]
+            assert live["light_map"]["logo"] == ["logo"] * 3
             query = urlencode(
                 {"scene": "idle", "draft": json.dumps({"zone": "logo", "effect": effect})}
             )
