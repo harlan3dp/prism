@@ -1,6 +1,7 @@
 import asyncio
 import json
 from contextlib import suppress
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -8,14 +9,64 @@ pytest.importorskip("websockets")
 
 from websockets.asyncio.server import serve
 
-from prism.automatic import AutomaticOutput, drive_leds, selected_layout
+from prism.automatic import (
+    AutomaticOutput,
+    Batch,
+    PixelChange,
+    _klipper_ready,
+    _verify_output,
+    drive_leds,
+    selected_layout,
+)
 from prism.effects import Pattern
 from prism.klipper_effect import PauseEffect
 from prism.layout import Animation, Device, Layout, Zone
-from prism.moonraker import MoonrakerError
+from prism.moonraker import JsonRpc, MoonrakerError
 
 DAYLIGHT = "neopixel daylight"
 DISPLAY = "neopixel displayStatus"
+
+
+@pytest.mark.parametrize("event", ["notify_klippy_shutdown", "notify_klippy_disconnected"])
+def test_writer_consumes_lifecycle_events_and_stale_status(event):
+    rpc = JsonRpc(AsyncMock())
+    rpc.notifications.extend(
+        [{"method": "notify_klippy_ready"}, {"method": event}, {"method": "notify_status_update"}]
+    )
+    ready = {"webhooks": {"state": "ready"}}
+
+    assert not _klipper_ready(rpc, ready)
+    assert not rpc.notifications
+    assert not _klipper_ready(rpc, {"webhooks": {"state": "shutdown"}})
+    assert _klipper_ready(rpc, ready)
+
+
+@pytest.mark.parametrize(
+    ("lifecycle", "error"),
+    [("ready", "Timed out verifying"), ("shutdown", "Klipper became unavailable")],
+)
+def test_neopixel_verification_stops_on_timeout_or_shutdown(lifecycle, error, monkeypatch):
+    async def recv():
+        return json.dumps(
+            {
+                "id": rpc.request_id,
+                "result": {
+                    "status": {
+                        DAYLIGHT: {"color_data": [[0, 0, 0, 0]]},
+                        "webhooks": {"state": lifecycle},
+                    }
+                },
+            }
+        )
+
+    rpc = JsonRpc(AsyncMock())
+    rpc.socket.recv.side_effect = recv
+    before, after = (0, 0, 0, 0), (1, 0, 0, 0)
+    batch = Batch(Device(DAYLIGHT, 1), (PixelChange(1, before, after),), ())
+    monkeypatch.setattr("prism.automatic.NEOPIXEL_VERIFY_TIMEOUT", 0.05)
+
+    with pytest.raises(MoonrakerError, match=error):
+        asyncio.run(_verify_output(rpc, batch))
 
 
 @pytest.mark.parametrize(
@@ -322,7 +373,9 @@ def test_automatic_drops_remaining_batches_when_state_changes(interruption, monk
     assert len(writes[0].splitlines()) == 4
 
 
-@pytest.mark.parametrize("finish", ["timeout", "interrupt", "delayed", "pending", "queued"])
+@pytest.mark.parametrize(
+    "finish", ["timeout", "interrupt", "delayed", "pending", "queued", "lagged_restore"]
+)
 def test_timed_trial_restores_original_rgbw_and_preserves_other_writes(
     finish, monkeypatch
 ) -> None:
@@ -339,8 +392,12 @@ def test_timed_trial_restores_original_rgbw_and_preserves_other_writes(
         first_write = asyncio.Event()
         first_acknowledgement = asyncio.Event()
         writes = []
+        stale_colours = None
+        restoration_reads = []
 
         async def peer(socket) -> None:
+            nonlocal stale_colours
+
             async def reply(request, result):
                 await socket.send(
                     json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
@@ -361,8 +418,12 @@ def test_timed_trial_restores_original_rgbw_and_preserves_other_writes(
                             await socket.send(json.dumps(event))
                         return
                     case "printer.objects.query":
+                        reported = colours if stale_colours is None else stale_colours
+                        stale_colours = None
+                        if finish == "lagged_restore" and len(writes) == 3:
+                            restoration_reads.append(reported.copy())
                         status = {
-                            DAYLIGHT: {"color_data": colours},
+                            DAYLIGHT: {"color_data": reported},
                             "webhooks": {"state": "ready"},
                             "print_stats": {"state": job},
                         }
@@ -370,6 +431,8 @@ def test_timed_trial_restores_original_rgbw_and_preserves_other_writes(
                     case "printer.gcode.script":
                         lines = request["params"]["script"].splitlines()
                         writes.append(lines)
+                        if finish == "lagged_restore" and len(writes) == 3:
+                            stale_colours = colours.copy()
                         if finish == "delayed" and len(writes) > 1:
                             assert first_acknowledgement.is_set()
                         for line in lines:
@@ -457,6 +520,10 @@ def test_timed_trial_restores_original_rgbw_and_preserves_other_writes(
             )
         assert "RED=0.746" in writes[-1][0]
         assert "WHITE=0.131" in writes[-1][0]
+        if finish == "lagged_restore":
+            stale, restored = restoration_reads
+            assert stale != saved
+            assert restored == saved
 
     asyncio.run(run())
 
@@ -646,7 +713,7 @@ def test_progress_subscription_updates_only_at_the_next_brightness_step(monkeypa
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("finish", ["resume", "trial", "configured_trial"])
+@pytest.mark.parametrize("finish", ["resume", "trial", "configured_trial", "lifecycle"])
 def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> None:
     configured = finish == "configured_trial"
     if not configured:
@@ -715,6 +782,9 @@ def test_animations_follow_job_state_and_trial_duration(finish, monkeypatch) -> 
                         colours[int(tokens["INDEX"]) - 1] = value
                     else:
                         colours[:] = [value] * len(colours)
+                if finish == "lifecycle" and not dispatch_times:
+                    for event in ("notify_klippy_shutdown", "notify_klippy_ready"):
+                        await socket.send(json.dumps({"jsonrpc": "2.0", "method": event}))
                 dispatch_times.append(asyncio.get_running_loop().time())
                 writes.put_nowait((connection_id, colours.copy()))
                 await reply(request, "ok")

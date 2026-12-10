@@ -6,14 +6,15 @@ from prism.state import State
 
 SOLID = Pattern.SOLID
 PULSE = Pattern.PULSE
+OFF = Effect(SOLID, (0, 0, 0))
 JOB_ANIMATION_STATES = (State.PAUSED, State.ERROR)
 JOB_ANIMATION_INTERVAL = 0.5
 JOB_ANIMATION_SPEED = 0.25
 
 THEME = {
-    State.DISCONNECTED: Effect(SOLID, (0, 0, 0)),
+    State.DISCONNECTED: OFF,
     State.STARTUP: Effect(PULSE, (44, 110, 255)),
-    State.UNKNOWN: Effect(SOLID, (0, 0, 0)),
+    State.UNKNOWN: OFF,
     State.IDLE: Effect(SOLID, (60, 48, 36)),
     State.HEATING: Effect(PULSE, (255, 102, 15)),
     State.HOMING: Effect(PULSE, (44, 110, 255)),
@@ -28,7 +29,7 @@ THEME = {
     State.COMPLETE: Effect(PULSE, (48, 225, 99)),
     State.CANCELLED: Effect(SOLID, (85, 12, 12)),
     State.ERROR: Effect(PULSE, (255, 30, 38)),
-    State.SHUTDOWN: Effect(SOLID, (0, 0, 0)),
+    State.SHUTDOWN: OFF,
 }
 
 
@@ -38,7 +39,7 @@ def zone_effect(state: State, zone: str) -> Effect:
         return Effect(SOLID, (42, 220, 105))
     elif state is State.HEATING and zone == "logo":
         return Effect(SOLID, (204, 89, 0))
-    return THEME[state]
+    return THEME.get(state, OFF)
 
 
 def job_zone_effect(state: State, zone: Zone) -> Effect:

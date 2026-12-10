@@ -213,6 +213,8 @@ async function waitForLayout() {
 async function init() {
   try {
     const options = await get("/api/options");
+    speed.min = options.animation_speed.min;
+    speed.max = options.animation_speed.max;
     for (const name of options.patterns) pattern.add(new Option(title(name), name));
     for (const name of options.scenes) scene.add(new Option(title(name), name));
     scene.value = "printing";

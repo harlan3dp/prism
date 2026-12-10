@@ -6,12 +6,15 @@ from math import cos, inf, isfinite, nextafter, tau
 
 RGB = tuple[int, int, int]
 Frame = tuple[RGB, ...]
+MIN_ANIMATION_SPEED = 0.25
+MAX_ANIMATION_SPEED = 2
 SCANNER_STEP_SECONDS = 0.25
 PROGRESS_LEVELS_PER_PIXEL = 20
 
 
 def progress_levels(progress: float, pixel_count: int) -> int:
     """Count completed brightness steps across the bar, with 20 steps per pixel."""
+    progress = min(1.0, max(0.0, progress))
     return int(nextafter(progress * pixel_count * PROGRESS_LEVELS_PER_PIXEL, inf))
 
 
@@ -37,6 +40,12 @@ class Effect:
     colour: RGB
     speed: float = 1.0
     brightness: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.speed) or self.speed <= 0:
+            raise ValueError("Effect speed must be finite and positive")
+        if not 0 <= self.brightness <= 1:
+            raise ValueError("Effect brightness must be between 0 and 1")
 
     def is_animated(self, pixel_count: int) -> bool:
         return self.brightness > 0 and (

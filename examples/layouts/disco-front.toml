@@ -1,7 +1,8 @@
 # One standard Disco on a Stick in front of the bed.
-[devices.front]
+# Match the device name to your Klipper config.
+[devices."neopixel front"]
 pixel_count = 18
 
 [[zones.chamber.segments]]
-device = "front"
+device = "neopixel front"
 pixels = ["1-18"]

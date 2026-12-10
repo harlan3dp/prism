@@ -11,7 +11,7 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
-from prism.effects import Pattern
+from prism.effects import MAX_ANIMATION_SPEED, MIN_ANIMATION_SPEED, Pattern
 from prism.layout import DeviceKind, Layout, load_layout
 from prism.printer_profile import PrinterProfiles
 from prism.profiles import EffectMap, Profiles, decode_effect, encode_effect, resolve_effect
@@ -233,6 +233,10 @@ def handler_for(
                         "default_layout": active or demo_name,
                         "discovering_layout": observer is not None and active is None,
                         "patterns": list(Pattern),
+                        "animation_speed": {
+                            "min": MIN_ANIMATION_SPEED,
+                            "max": MAX_ANIMATION_SPEED,
+                        },
                     }
                 )
                 return

@@ -1,9 +1,13 @@
 import json
+import sys
 import threading
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
+
+from prism import web
 from prism.layout import load_layout
 from prism.simulator import DEFAULT_LAYOUT
 from prism.web import handler_for, preview
@@ -37,7 +41,9 @@ def test_loopback_http_preview_and_validation():
             assert b"LED dashboard" in request("/")
             assert b"Lighting lab" in request("/edit")
             assert b"function draw" in request("/app.js")
-            assert "gantry-levelling" in json.loads(request("/api/options"))["scenes"]
+            options = json.loads(request("/api/options"))
+            assert "gantry-levelling" in options["scenes"]
+            assert options["animation_speed"] == {"min": 0.25, "max": 2}
             levelling = json.loads(request("/api/preview?scene=gantry-levelling"))
             assert levelling["state"] == "gantry-levelling"
             assert levelling["zones"][0]["pattern"] == "scanner"
@@ -101,9 +107,14 @@ def test_web_saves_and_reloads_only_valid_local_effects(tmp_path):
             assert not path.exists()
             assert call("/api/effect", "POST", payload, "https://example.com")[0] == 403
             assert call("/api/effect", "POST", {**payload, "zone": "nonexistent"})[0] == 400
+            for field, value in (("speed", 0.1), ("brightness", 1.1)):
+                invalid = {**payload, "effect": {**effect, field: value}}
+                assert call("/api/effect", "POST", invalid)[0] == 400
             assert not path.exists()
+            effect["speed"] = 0.25
             assert call("/api/effect", "POST", payload)[1]["saved"]
-            assert Profiles(path).get("Demo")[("idle", "logo")].brightness == 0.5
+            saved = Profiles(path).get("Demo")[("idle", "logo")]
+            assert (saved.speed, saved.brightness) == (0.25, 0.5)
             assert call("/api/preview?scene=idle")[1]["saved"] == ["logo"]
             assert call("/api/effect", "POST", {**payload, "effect": None}) == (
                 200,
@@ -114,6 +125,67 @@ def test_web_saves_and_reloads_only_valid_local_effects(tmp_path):
             client.close()
             server.shutdown()
             thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("detect_layout", [False, True])
+def test_dashboard_starts_with_a_legacy_effects_file(tmp_path, monkeypatch, detect_layout):
+    pytest.importorskip("websockets")
+    effects_file = tmp_path / "effects.json"
+    effect = {"colour": "#FFFFFF", "pattern": "pulse", "speed": 0.1, "brightness": 1}
+    effects_file.write_text(json.dumps({"Demo": {"idle": {"logo": effect}}}), encoding="utf-8")
+    template = Path(__file__).resolve().parents[1] / "examples/layouts/stealthburner.toml"
+    target = "ws://localhost:7125/websocket"
+    mode = (
+        ["--auto-layout", str(tmp_path / "custom.toml")]
+        if detect_layout
+        else ["--observed-layout", template.stem]
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "prism.web",
+            "--port",
+            "0",
+            "--effects",
+            str(effects_file),
+            "--layout",
+            str(template),
+            "--observe",
+            target,
+            *mode,
+        ],
+    )
+    monkeypatch.delenv("PRISM_MOONRAKER_API_KEY", raising=False)
+    observer_calls = []
+    monkeypatch.setattr(
+        web.Observer, "start", lambda _, url, key: observer_calls.append((url, key))
+    )
+    monkeypatch.setattr(web.Observer, "stop", lambda _: observer_calls.append("stop"))
+
+    class PreviewServer(ThreadingHTTPServer):
+        def serve_forever(self):
+            self.timeout = 2
+            thread = threading.Thread(target=self.handle_request, daemon=True)
+            thread.start()
+            client = HTTPConnection("127.0.0.1", self.server_port, timeout=2)
+            try:
+                client.request("GET", "/api/preview?layout=Demo&scene=idle")
+                response = client.getresponse()
+                assert response.status == 200
+                body = json.loads(response.read())
+                logo = next(zone for zone in body["zones"] if zone["name"] == "logo")
+                assert logo["settings"] == {**effect, "speed": 0.25}
+            finally:
+                client.close()
+                thread.join(timeout=2)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(web, "ThreadingHTTPServer", PreviewServer)
+
+    web.main()
+
+    assert observer_calls == [(target, None), "stop"]
 
 
 def test_saved_effects_feed_the_existing_command_planner():

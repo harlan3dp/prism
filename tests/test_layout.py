@@ -1,8 +1,21 @@
 import tomllib
+from pathlib import Path
 
 import pytest
 
-from prism.layout import LayoutError, parse_layout
+from prism.klipper_led import output_target
+from prism.layout import LayoutError, load_layout, parse_layout
+
+EXAMPLE_LAYOUTS = Path(__file__).resolve().parents[1] / "examples" / "layouts"
+
+
+@pytest.mark.parametrize(
+    "path", sorted(EXAMPLE_LAYOUTS.rglob("*.toml")), ids=lambda path: path.name
+)
+def test_example_layouts_use_klipper_output_targets(path: Path) -> None:
+    layout = load_layout(path)
+    for device in layout.devices:
+        assert output_target(device)
 
 
 def test_route_preserves_segment_order_and_unassigned_pixels() -> None:
@@ -69,6 +82,7 @@ def test_layout_rejects_invalid_assignments(segment, message: str) -> None:
         ({"paused": {"pattern": "blink"}}, "paused.pattern"),
         ({"paused": {"speed": True}}, "paused.speed"),
         ({"paused": {"speed": 0}}, "paused.speed"),
+        ({"paused": {"speed": 0.1}}, "paused.speed"),
         ({"paused": {"speed": 2.1}}, "paused.speed"),
         ({"error": {"brightness": float("nan")}}, "error.brightness"),
         ({"error": {"brightness": 1.1}}, "error.brightness"),

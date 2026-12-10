@@ -287,10 +287,14 @@ class PrismLED:
                     name: obj.get_status(eventtime) for name, obj in self.status_objects.items()
                 }
                 toolhead = status.get("toolhead", {})
-                buffer = toolhead.get("print_time", 0.0) - toolhead.get(
-                    "estimated_print_time", 0.0
+                print_time = toolhead.get("print_time")
+                estimated_print_time = toolhead.get("estimated_print_time")
+                motion_buffered = (
+                    isinstance(print_time, int | float)
+                    and isinstance(estimated_print_time, int | float)
+                    and print_time - estimated_print_time > MOTION_BUFFER
                 )
-                if self.activity or self.homing_moves or buffer > MOTION_BUFFER:
+                if self.activity or self.homing_moves or motion_buffered:
                     interval = max(interval, MOTION_INTERVAL)
                 self._render_and_send(eventtime, status)
         except Exception as error:
