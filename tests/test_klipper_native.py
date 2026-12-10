@@ -250,6 +250,27 @@ def test_motion_and_led_mutex_slow_output_without_delaying_requests():
     assert printer.reactor.timer.deadline - printer.reactor.time >= 1
 
 
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {},
+        {"print_time": None, "estimated_print_time": 10.0},
+        {"print_time": 10.0, "estimated_print_time": "unknown"},
+    ],
+)
+def test_invalid_toolhead_timing_does_not_disable_output(timing):
+    strip = NeoPixel()
+    printer = Printer(strip)
+    printer.objects["toolhead"].get_status = lambda _: timing
+    extension = load_extension(Config(printer), NeoPixel)
+    printer.ready()
+    printer.request(device=DEVICE, pixels={"1": list(RED)})
+    printer.reactor.run_timer()
+    assert strip.calls == [(RED, OFF)]
+    assert extension.get_status(0)["fault"] is None
+    assert printer.reactor.timer.deadline - printer.reactor.time == extension.interval
+
+
 def test_automatic_effects_follow_heating_homing_and_job_then_resume(layout_file):
     strip = NeoPixel()
     printer = Printer(strip)

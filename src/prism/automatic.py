@@ -39,6 +39,7 @@ MAX_COMMANDS_PER_BATCH = 4
 BATCH_INTERVAL = 0.5
 ANIMATION_INTERVAL = JOB_ANIMATION_INTERVAL
 LED_ACK_TIMEOUT = 120
+NEOPIXEL_VERIFY_TIMEOUT = 1.5
 PWM_VERIFY_TIMEOUT = 5
 STATUS_FIELDS = {"webhooks": ["state"], "print_stats": ["state"]}
 JOB_COLOURS = {
@@ -209,19 +210,22 @@ def _still_current(
     job = status.get("print_stats", {}).get("state")
     state = JOB_COLOURS.get(job) if isinstance(job, str) else None
     return (
-        state is not None
-        and _klipper_ready(rpc, status)
+        _klipper_ready(rpc, status)
+        and state is not None
         and _frame_key(layout, state, read_print_progress(status)) == expected
     )
 
 
 def _klipper_ready(rpc: JsonRpc, status: dict[str, dict[str, Any]]) -> bool:
-    lifecycle_changed = any(
-        method in LIFECYCLE_EVENTS
-        for event in rpc.notifications
-        if isinstance(method := event.get("method"), str)
+    # The writer queries current status rather than applying subscription deltas.
+    lifecycle = None
+    while rpc.notifications:
+        method = rpc.notifications.popleft().get("method")
+        if isinstance(method, str) and method in LIFECYCLE_EVENTS:
+            lifecycle = LIFECYCLE_EVENTS[method]
+    return lifecycle in (None, Lifecycle.READY) and (
+        status.get("webhooks", {}).get("state") == Lifecycle.READY
     )
-    return not lifecycle_changed and status.get("webhooks", {}).get("state") == Lifecycle.READY
 
 
 @dataclass(slots=True)
@@ -543,8 +547,9 @@ class AutomaticOutput:
 async def _verify_output(rpc: JsonRpc, batch: Batch) -> None:
     device = batch.device
     fields = {device.name: _device_fields(device), "webhooks": ["state"]}
+    timeout = PWM_VERIFY_TIMEOUT if device.kind is DeviceKind.PWM else NEOPIXEL_VERIFY_TIMEOUT
     try:
-        async with asyncio.timeout(PWM_VERIFY_TIMEOUT):
+        async with asyncio.timeout(timeout):
             while True:
                 status = await query_status(rpc, fields)
                 if not _klipper_ready(rpc, status):
@@ -554,12 +559,9 @@ async def _verify_output(rpc: JsonRpc, batch: Batch) -> None:
                     output_matches(values[pixel.index - 1], pixel.after) for pixel in batch.changes
                 ):
                     return
-                if device.kind is DeviceKind.NEOPIXEL:
-                    break
                 await asyncio.sleep(0.1)
     except TimeoutError as error:
         raise MoonrakerError(f"Timed out verifying the output of {device.name!r}") from error
-    raise MoonrakerError(f"{device.name!r} did not report the saved pixel colours")
 
 
 async def _validate_devices(rpc: JsonRpc, devices: Iterable[Device]) -> None:

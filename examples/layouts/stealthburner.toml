@@ -1,11 +1,11 @@
 # Standard three-pixel chain. Match the device name to your Klipper config.
-[devices.sb_leds]
+[devices."neopixel sb_leds"]
 pixel_count = 3
 
 [[zones.logo.segments]]
-device = "sb_leds"
+device = "neopixel sb_leds"
 pixels = [1]
 
 [[zones.nozzle.segments]]
-device = "sb_leds"
+device = "neopixel sb_leds"
 pixels = ["2-3"]

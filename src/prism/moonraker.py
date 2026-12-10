@@ -72,6 +72,8 @@ class JsonRpc:
                 message = await self.receive()
                 if message.get("id") == self.request_id:
                     if "result" not in message:
+                        if (error := message.get("error")) is not None:
+                            raise MoonrakerError(f"{method} failed: {error}")
                         raise MoonrakerError(f"{method} did not return a result")
                     return message["result"]
                 notification = message.get("method")
@@ -79,6 +81,15 @@ class JsonRpc:
                     notification == "notify_status_update" or notification in LIFECYCLE_EVENTS
                 ):
                     self.notifications.append(message)
+                else:
+                    LOGGER.warning(
+                        "Unexpected JSON-RPC message while waiting for %s (id=%s): "
+                        "received id=%r, method=%r",
+                        method,
+                        self.request_id,
+                        message.get("id"),
+                        notification,
+                    )
 
     async def next_event(self) -> dict[str, Any]:
         if self.notifications:

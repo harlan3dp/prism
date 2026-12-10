@@ -2,6 +2,7 @@ import asyncio
 import json
 from contextlib import aclosing
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,8 +12,64 @@ from websockets.asyncio.server import serve
 
 from prism.cli import main
 from prism.layout import Device, Layout
-from prism.moonraker import KlipperLED, layout_issues, watch_printer
+from prism.moonraker import (
+    JsonRpc,
+    KlipperLED,
+    MoonrakerError,
+    layout_issues,
+    list_printer_objects,
+    query_status,
+    read_lifecycle,
+    watch_printer,
+)
 from prism.state import Job, Lifecycle, PrinterSnapshot, State, active_conditions
+
+
+def test_json_rpc_reports_errors_and_logs_unexpected_responses(caplog) -> None:
+    socket = AsyncMock()
+    socket.recv.side_effect = [
+        json.dumps({"jsonrpc": "2.0", "id": 99, "result": "unexpected"}),
+        json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found"}}
+        ),
+        json.dumps({"jsonrpc": "2.0", "id": 2}),
+    ]
+    rpc = JsonRpc(socket)
+
+    with pytest.raises(MoonrakerError, match=r"printer\.unknown.*-32601.*Method not found"):
+        asyncio.run(rpc.request("printer.unknown"))
+    assert "Unexpected JSON-RPC message" in caplog.text
+    assert "received id=99" in caplog.text
+
+    with pytest.raises(MoonrakerError, match=r"server\.info did not return a result"):
+        asyncio.run(rpc.request("server.info"))
+
+
+@pytest.mark.parametrize(
+    ("message", "error"),
+    [
+        ("{", "invalid JSON response"),
+        ("[]", "expected a JSON-RPC message object"),
+        ('{"id": 1, "result": []}', "did not return a result object"),
+    ],
+)
+def test_json_rpc_rejects_invalid_replies(message, error):
+    socket = AsyncMock()
+    socket.recv.return_value = message
+
+    with pytest.raises(MoonrakerError, match=error):
+        asyncio.run(JsonRpc(socket).call("server.info"))
+
+
+def test_moonraker_rejects_invalid_status_shapes():
+    rpc = AsyncMock()
+    rpc.call.return_value = {}
+    with pytest.raises(MoonrakerError, match="did not return an object list"):
+        asyncio.run(list_printer_objects(rpc))
+    with pytest.raises(MoonrakerError, match="did not return status"):
+        asyncio.run(query_status(rpc, {"webhooks": ["state"]}))
+    with pytest.raises(MoonrakerError, match="unsupported klippy_state"):
+        read_lifecycle({})
 
 
 def test_watch_merges_deltas_and_rebuilds_state_on_reconnect(monkeypatch) -> None:

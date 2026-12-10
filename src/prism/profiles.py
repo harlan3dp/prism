@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
-from prism.effects import Effect, Pattern
+from prism.effects import MAX_ANIMATION_SPEED, MIN_ANIMATION_SPEED, Effect, Pattern
 from prism.layout import Zone
 from prism.state import State
 from prism.theme import job_zone_effect, zone_effect
@@ -42,10 +42,10 @@ def decode_effect(value: object) -> Effect:
     colour, speed, brightness = value["colour"], value["speed"], value["brightness"]
     if not isinstance(colour, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
         raise ValueError("Colour must be a six-digit hex colour.")
-    if type(speed) not in (int, float) or not 0.05 <= speed <= 2:
-        raise ValueError("Speed must be between 0.05 and 2.")
+    if type(speed) not in (int, float) or not MIN_ANIMATION_SPEED <= speed <= MAX_ANIMATION_SPEED:
+        raise ValueError(f"Speed must be between {MIN_ANIMATION_SPEED} and {MAX_ANIMATION_SPEED}.")
     if type(brightness) not in (int, float) or not 0 <= brightness <= 1:
-        raise ValueError("Brightness must be between 0 and 100 percent.")
+        raise ValueError("Brightness must be between 0 and 1.")
     return Effect(
         Pattern(value["pattern"]),
         (int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)),
@@ -68,6 +68,10 @@ def read_profiles(path: Path) -> dict[str, dict[tuple[State, str], Effect]]:
             if not isinstance(zones, dict):
                 raise ValueError("Expected lighting effects indexed by zone.")
             for zone, effect in zones.items():
+                # Older editor versions could save speeds below the layout minimum.
+                speed = effect.get("speed") if isinstance(effect, dict) else None
+                if type(speed) in (int, float) and 0.05 <= speed < MIN_ANIMATION_SPEED:
+                    effect = {**effect, "speed": MIN_ANIMATION_SPEED}
                 decoded[State(state), zone] = decode_effect(effect)
         profiles[layout] = decoded
     return profiles

@@ -9,7 +9,7 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
-from prism.effects import RGB, Frame, Pattern
+from prism.effects import MAX_ANIMATION_SPEED, MIN_ANIMATION_SPEED, RGB, Frame, Pattern
 
 PixelAddress = tuple[str, int]
 
@@ -180,8 +180,10 @@ def _parse_animation(value: object, path: str) -> Animation:
     except ValueError as error:
         raise LayoutError(f"{path}.pattern must be 'solid', 'pulse' or 'scanner'") from error
     speed = animation.get("speed", 1.0)
-    if type(speed) not in (int, float) or not 0.25 <= speed <= 2:
-        raise LayoutError(f"{path}.speed must be a number from 0.25 to 2")
+    if type(speed) not in (int, float) or not MIN_ANIMATION_SPEED <= speed <= MAX_ANIMATION_SPEED:
+        raise LayoutError(
+            f"{path}.speed must be a number from {MIN_ANIMATION_SPEED} to {MAX_ANIMATION_SPEED}"
+        )
     brightness = animation.get("brightness", 1.0)
     if type(brightness) not in (int, float) or not 0 <= brightness <= 1:
         raise LayoutError(f"{path}.brightness must be a number from 0 to 1")
