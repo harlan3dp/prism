@@ -66,7 +66,12 @@ def hex_colour(colour: RGB) -> str:
 
 
 def render_zones(
-    layout: Layout, effects: Mapping[str, Effect], elapsed: float, *, progress: float | None = None
+    layout: Layout,
+    effects: Mapping[str, Effect],
+    elapsed: float,
+    *,
+    progress: float | None = None,
+    smooth_scanner: bool = False,
 ) -> dict[str, Frame]:
     frames = {}
     for zone in layout.zones:
@@ -75,7 +80,7 @@ def render_zones(
         if zone.progress_bar and progress is not None:
             frames[zone.name] = progress_frame(effect.colour, progress, size)
         else:
-            frames[zone.name] = render(effect, size, elapsed)
+            frames[zone.name] = render(effect, size, elapsed, smooth_scanner=smooth_scanner)
     return frames
 
 
