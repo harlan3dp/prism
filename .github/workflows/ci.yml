@@ -13,6 +13,12 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.14']
+        klipper: [v0, v24]
+        include:
+          - klipper: v0
+            klipper-ref: ca8230d505b7ba7fd225bfa6ed9655bc4520e805
+          - klipper: v24
+            klipper-ref: e6c3e65fd583f2759f60dbec20a559e45d08fbd3
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,12 +35,12 @@ jobs:
           bash -n deploy/install.sh
           bash -n deploy/update.sh
       - name: Fetch Klipper for the native driver contract test
+        env:
+          KLIPPER_REF: ${{ matrix.klipper-ref }}
         run: |
-          # Public base revision from the V0 bench checks.
-          klipper_ref=ca8230d505b7ba7fd225bfa6ed9655bc4520e805
           klipper_checkout="$RUNNER_TEMP/klipper"
           git init -q "$klipper_checkout"
-          git -C "$klipper_checkout" fetch -q --depth=1 https://github.com/Klipper3d/klipper.git "$klipper_ref"
+          git -C "$klipper_checkout" fetch -q --depth=1 https://github.com/Klipper3d/klipper.git "$KLIPPER_REF"
           git -C "$klipper_checkout" checkout -q --detach FETCH_HEAD
       - name: Run tests
         env:

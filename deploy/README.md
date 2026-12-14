@@ -139,6 +139,12 @@ Moonraker update entry leaves the standalone Prism service disabled. The
 managed native snapshot stays pinned until you run
 `python3 deploy/klipper/manage.py update` while idle.
 
+On hosts where Moonraker manages Klipper, put `--restart-via-moonraker`
+before the manager's install or preflight subcommand to restart Klipper
+through its local service API. The manager remembers this option for updates,
+rollbacks, and uninstall. Taking ownership from an enabled standalone Prism
+service still uses systemd to disable that service at boot.
+
 ## Remove the service
 
 Disable and stop `prism.service`, remove the installed unit, and run `sudo systemctl daemon-reload`. Remove the Prism update section and the `prism` entry in `moonraker.asvc` if configured. The checkout, Prism virtual environment, and your layout and effects files are separate and can be retained for later use.

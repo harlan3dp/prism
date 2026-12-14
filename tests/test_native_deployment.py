@@ -1,8 +1,15 @@
 import importlib.util
+import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
+import threading
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -89,6 +96,177 @@ assert plugin.load_config("config") == ("staged", "config", driver)
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="Git required")
+def test_cli_manages_native_snapshots_using_moonraker(tmp_path):
+    checkout = tmp_path / "checkout"
+    shutil.copytree(
+        SCRIPT.parents[2] / "src/prism",
+        checkout / "src/prism",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    deploy = checkout / "deploy/klipper"
+    deploy.mkdir(parents=True)
+    for name in ("manage.py", "prism_led.py"):
+        shutil.copyfile(SCRIPT.with_name(name), deploy / name)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", checkout, *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Prism test")
+    git("config", "user.email", "prism@example.com")
+    git("add", ".")
+    git("commit", "-qm", "installable native snapshot")
+    first = git("rev-parse", "HEAD")
+
+    config = tmp_path / "printer.cfg"
+    contents = b"[printer]\nkinematics: corexy\n"
+    config.write_bytes(contents)
+    klipper = tmp_path / "klipper"
+    extras = klipper / "klippy/extras"
+    extras.mkdir(parents=True)
+    (extras / "neopixel.py").write_text(
+        "BACKGROUND_PRIORITY_CLOCK = 1\nclass PrinterNeoPixel:\n    def update_leds(self): pass\n"
+    )
+    (extras / "led.py").write_text("class LEDHelper:\n    def get_status(self): pass\n")
+    extra = extras / "prism_led.py"
+    state_dir = tmp_path / "native"
+    pidfile = tmp_path / "pid"
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    for name, source in {
+        "systemctl": (
+            f'#!/bin/sh\ncase "$2" in prism.service) printf "ActiveState=inactive\\n" ;;\n'
+            f"klipper.service) cat {shlex.quote(str(pidfile))} ;; *) exit 1 ;; esac\n"
+        ),
+        "sudo": "#!/bin/sh\nexit 99\n",
+    }.items():
+        path = binaries / name
+        path.write_text(source)
+        path.chmod(0o755)
+
+    active_native = False
+    pending_restart = 0
+    restarts = []
+    stale_polls = 0
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def send(self, result):
+            body = json.dumps({"result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            nonlocal pending_restart
+            assert self.path == "/machine/services/restart"
+            assert json.loads(self.rfile.read(int(self.headers["Content-Length"]))) == {
+                "service": "klipper"
+            }
+            pending_restart = 2
+            self.send("ok")
+
+        def do_GET(self):
+            nonlocal active_native, pending_restart, stale_polls
+            route = urlsplit(self.path)
+            if route.path == "/machine/system_info":
+                self.send({"system_info": {"available_services": ["klipper"]}})
+            elif route.path == "/printer/info":
+                self.send(
+                    {
+                        "state": "ready",
+                        "process_id": int(pidfile.read_text()),
+                        "config_file": str(config),
+                        "klipper_path": str(klipper),
+                        "python_path": sys.executable,
+                        "software_version": "Klipper fixture",
+                    }
+                )
+                if pending_restart:
+                    # Moonraker briefly reports the old ready PID even after accepting restart.
+                    pending_restart -= 1
+                    stale_polls += 1
+                    if not pending_restart:
+                        pidfile.write_text(str(pids[len(restarts) % 2]))
+                        active_native = b"[include prism-native.cfg]" in config.read_bytes()
+                        restarts.append(extra.resolve().parents[2].name if active_native else None)
+            else:
+                assert route.path == "/printer/objects/query"
+                leds = {"neopixel daylight": 20, "neopixel displayStatus": 1}
+                status = {
+                    "print_stats": {"state": "standby"},
+                    "idle_timeout": {"state": "Idle"},
+                    "heaters": {"available_heaters": ["heater_bed"]},
+                    "heater_bed": {"target": 0},
+                    "prism_led": ({"state": "idle", "fault": None} if active_native else {}),
+                    "configfile": {"settings": {name: {"color_order": ["GRB"]} for name in leds}},
+                    **{
+                        name: {"color_data": [[0, 0, 0, 0]] * count}
+                        for name, count in leds.items()
+                    },
+                }
+                keys = dict(parse_qsl(route.query, keep_blank_values=True))
+                self.send({"status": {name: status[name] for name in keys}})
+
+    with ExitStack() as cleanup, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        cleanup.callback(child.wait)
+        cleanup.callback(child.terminate)
+        pids = [child.pid, os.getpid()]
+        pidfile.write_text(str(pids[1]))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cleanup.callback(thread.join)
+        cleanup.callback(server.shutdown)
+        args = [
+            sys.executable,
+            str(deploy / "manage.py"),
+            "--state-dir",
+            str(state_dir),
+            "--moonraker",
+            f"http://127.0.0.1:{server.server_port}",
+        ]
+        env = {
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+
+        def cli(*options):
+            result = subprocess.run(
+                [*args, *options],
+                cwd=checkout,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert result.returncode == 0, result.stderr
+
+        cli("--restart-via-moonraker", "preflight", "--layout", str(LAYOUT))
+        assert not state_dir.exists() and not extra.exists()
+        cli("--restart-via-moonraker", "install", "--layout", str(LAYOUT))
+        assert (state_dir / "current").resolve().name == first
+        assert json.loads((state_dir / "install.json").read_text())["restart_via_moonraker"]
+
+        module = checkout / "src/prism/klipper_native.py"
+        module.write_text(module.read_text() + "\n# update fixture\n")
+        git("commit", "-qam", "native update")
+        second = git("rev-parse", "HEAD")
+        cli("update")
+        assert (state_dir / "current").resolve().name == second
+        cli("rollback")
+        assert (state_dir / "current").resolve().name == first
+        cli("uninstall")
+        assert config.read_bytes() == contents and not extra.is_symlink()
+        assert restarts == [first, second, first, None]
+        assert stale_polls == 8
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="Git required")
 @pytest.mark.parametrize("fail", ["", "initial", "update"])
 def test_managed_native_lifecycle(manager, monkeypatch, tmp_path, fail):
     source = tmp_path / "checkout"
@@ -131,7 +309,11 @@ def test_managed_native_lifecycle(manager, monkeypatch, tmp_path, fail):
     class Printer:
         service = "klipper.service"
         url = "http://127.0.0.1:7125"
+        restart_via_moonraker = False
         fail_next_start = fail == "initial"
+
+        def check_restart_method(self):
+            pass
 
         def require_idle(self):
             return {"config_file": str(config), "klipper_path": str(extra.parents[2])}

@@ -81,7 +81,7 @@ def remove_include(contents):
 
 
 class Printer:
-    def __init__(self, url, service):
+    def __init__(self, url, service, *, restart_via_moonraker=False):
         parsed = urllib.parse.urlsplit(url)
         if (
             parsed.scheme != "http"
@@ -96,6 +96,7 @@ class Printer:
             raise ValueError("Use the Klipper systemd service name, such as klipper.service.")
         self.url = url.rstrip("/")
         self.service = service
+        self.restart_via_moonraker = restart_via_moonraker
         self.headers = {}
         if key := os.environ.get("PRISM_MOONRAKER_API_KEY"):
             self.headers["X-Api-Key"] = key
@@ -104,6 +105,12 @@ class Printer:
         req = urllib.request.Request(self.url + route, headers=self.headers)
         with urllib.request.urlopen(req, timeout=5) as response:
             return json.load(response)["result"]
+
+    def check_restart_method(self):
+        if self.restart_via_moonraker:
+            info = self.get("/machine/system_info")["system_info"]
+            if self.service.removesuffix(".service") not in info["available_services"]:
+                raise ValueError(f"Moonraker does not list {self.service} as a managed service.")
 
     def query(self, *objects):
         query = "&".join(urllib.parse.quote(obj) for obj in objects)
@@ -137,12 +144,27 @@ class Printer:
         return info
 
     def restart(self, *, native):
-        command("sudo", "systemctl", "restart", self.service)
+        previous_pid = output("systemctl", "show", self.service, "-P", "MainPID")
+        if self.restart_via_moonraker:
+            request = urllib.request.Request(
+                self.url + "/machine/services/restart",
+                data=json.dumps({"service": self.service.removesuffix(".service")}).encode(),
+                headers={**self.headers, "Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=10) as response:
+                if json.load(response)["result"] != "ok":
+                    raise RuntimeError("Moonraker did not acknowledge the Klipper restart.")
+        else:
+            command("sudo", "systemctl", "restart", self.service)
         deadline = time.monotonic() + 45
         last = "Waiting for Klipper to reconnect."
         while time.monotonic() < deadline:
             try:
-                self.identify()
+                info = self.identify()
+                if str(info["process_id"]) == previous_pid:
+                    last = "The previous Klipper process is still running."
+                    time.sleep(0.5)
+                    continue
                 status = self.query("prism_led")["prism_led"]
                 if status.get("fault"):
                     raise RuntimeError(f"Prism reported a fault: {status['fault']}")
@@ -238,6 +260,7 @@ def validate_layout(printer, path):
 
 def validate_install(printer, layout, effects, animation_fps, takeover):
     info = printer.require_idle()
+    printer.check_restart_method()
     config = Path(info["config_file"])
     extra = Path(info["klipper_path"]) / "klippy/extras/prism_led.py"
     klipper_python = Path(info["python_path"])
@@ -355,6 +378,7 @@ def install(printer, root, validated):
             "extra": str(extra),
             "managed": str(managed),
             "service": printer.service,
+            "restart_via_moonraker": printer.restart_via_moonraker,
             "url": printer.url,
             "revision": revision,
             "previous": None,
@@ -429,6 +453,8 @@ def verify_managed(printer, root):
         metadata["extra"]
     ).readlink() != root / "current" / EXTRA:
         raise ValueError("The managed release links have changed. Restore them before continuing.")
+    printer.restart_via_moonraker |= metadata.get("restart_via_moonraker", False)
+    printer.check_restart_method()
     return metadata
 
 
@@ -448,7 +474,15 @@ def select_release(printer, root, metadata, revision):
     atomic_link(root / "current", Path("releases") / revision)
     try:
         printer.restart(native=True)
-        save_manifest(root, {**metadata, "revision": revision, "previous": current})
+        save_manifest(
+            root,
+            {
+                **metadata,
+                "revision": revision,
+                "previous": current,
+                "restart_via_moonraker": printer.restart_via_moonraker,
+            },
+        )
     except (Exception, KeyboardInterrupt):
         atomic_link(root / "current", Path("releases") / current)
         try:
@@ -494,6 +528,11 @@ def main():
     parser.add_argument("--moonraker", default="http://127.0.0.1:7125")
     parser.add_argument("--klipper-service", default="klipper.service")
     parser.add_argument(
+        "--restart-via-moonraker",
+        action="store_true",
+        help="restart the Klipper service through local Moonraker instead of sudo",
+    )
+    parser.add_argument(
         "--state-dir",
         type=Path,
         default=Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -510,7 +549,9 @@ def main():
         modes.add_parser(mode)
     args = parser.parse_args()
     try:
-        printer = Printer(args.moonraker, args.klipper_service)
+        printer = Printer(
+            args.moonraker, args.klipper_service, restart_via_moonraker=args.restart_via_moonraker
+        )
         if args.mode == "preflight":
             validate_install(
                 printer,

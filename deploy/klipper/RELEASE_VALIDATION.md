@@ -12,12 +12,21 @@ run. Use the production configuration for the printer being tested.
   repeated homing averaged 25.9, and stationary heating averaged 28.2. The
   dry-motion and homing checks showed no new stalls, MCU retransmits, or
   invalid bytes.
-- On the V0 Benchy print, heating averaged 28.2 FPS and Prism entered the
-  solid printing scene at the print-start handoff. The first three minutes of
-  extrusion showed no new stalls, MCU retransmits, invalid bytes, or lighting
-  faults. A later log check found one stall around a virtual-SD resume at the
-  same file position, with no new MCU transport errors. The solid printing
-  scene did not exercise sustained animation load.
+- The recorded V0 solid-lighting Benchy completed. Native Prism averaged
+  28.2 FPS during homing and 28.1 FPS during heating. The full run recorded
+  no new stalls, MCU errors, or Prism faults. An earlier run recorded one
+  stall around a virtual-SD resume, without new MCU transport errors.
+- Voron 2.4, Klipper `v0.14.0-7-ge6c3e65f`, with three GRBW toolhead pixels
+  and 36 GRB chamber pixels. The native API verified the toolhead's dedicated
+  white channel and restored all 39 LED values after the idle trial.
+- The 2.4's design cube completed. During observed startup, native Prism
+  averaged 29.4 FPS during QGL and 29.5 FPS during heating and the observed
+  homing moves. All 39 pixels switched to steady white at the handoff. The
+  first three minutes included one stall at virtual-SD resume and no new
+  MCU retransmits, invalid bytes, or Prism faults.
+- The paired V0 run with a sustained printing pulse was canceled before
+  printing to retain the solid-white printing profile. Sustained animation
+  during extrusion remains outside the verified hardware coverage.
 
 ## Before the beta
 
@@ -28,17 +37,16 @@ run. Use the production configuration for the printer being tested.
    standalone service state and unrelated printer configuration survive.
    Record the result of using Mainsail to fetch code separately from staging
    the managed native snapshot.
-2. Print the same known-good G-code twice on the V0. Use the original solid
-   printing scene for the baseline. In the second run, use a temporary
+2. For beta configurations that include an animation during extrusion,
+   print the same known-good G-code twice on the V0. Use the recorded solid
+   printing scene as the baseline if the conditions match. In the second run, use a temporary
    `printing` pulse for the daylight zone and set `animation_fps: 30`.
    Keep material, profile, ambient conditions, and LED layout the same.
    Restore the profile after the run. Watch both jobs from before homing
    through completion, including one matched pause/resume if practical.
-3. Repeat on a second setup, such as the Voron 2.4 with RGBW or multiple
-   chains. Exercise its normal homing and QGL or bed meshing with the Prism
-   wrapper configured. If that setup uses CAN, record the transport counters
-   for each CAN-connected MCU. Verify that unaffected lighting devices retain
-   their existing controls.
+3. On the Voron 2.4, repeat the print using a fresh managed installation.
+   Record each CAN MCU counter through the end of the job and verify that
+   unaffected lighting devices retain their existing controls.
 4. Have a tester follow the install and recovery instructions from a fresh
    checkout. Resolve confusing steps before tagging the beta. Publish the
    validated Klipper revisions, printer setups, and known limitations. Keep
