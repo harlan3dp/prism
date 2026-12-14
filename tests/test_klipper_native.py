@@ -298,6 +298,78 @@ def test_automatic_effects_follow_heating_homing_and_job_then_resume(layout_file
     assert strip.calls[-1] == ((1, 1, 1, 0), OFF)
 
 
+def test_stationary_heating_pulse_uses_fast_interval_until_motion(layout_file):
+    strip = NeoPixel()
+    printer = Printer(strip)
+    extension = load_extension(
+        Config(printer, layout=str(layout_file), stationary_heating_interval=0.1), NeoPixel
+    )
+    reactor = printer.reactor
+    printer.ready()
+    reactor.run_timer()
+    assert reactor.timer.deadline - reactor.time == pytest.approx(0.5)
+
+    printer.heater["target"] = 100
+    for _ in range(3):
+        reactor.run_timer()
+        assert extension.state.value == "heating"
+        assert reactor.timer.deadline - reactor.time == pytest.approx(0.1)
+    assert len(set(strip.calls[-3:])) == 3
+    assert extension.get_status(0)["frames_sent"] == len(strip.calls)
+
+    for motion_ahead, interval in ((0.05, 0.5), (0.16, 1.0), (0, 0.1)):
+        printer.motion_buffer = motion_ahead
+        reactor.run_timer()
+        assert reactor.timer.deadline - reactor.time == pytest.approx(interval)
+
+    printer.event("homing:homing_move_begin", object())
+    reactor.run_timer()
+    assert extension.state.value == "homing"
+    assert reactor.timer.deadline - reactor.time == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("animation_fps", [None, 30])
+def test_motion_pulse_rate_with_optional_override_for_all_animations(layout_file, animation_fps):
+    strip = NeoPixel()
+    printer = Printer(strip)
+    extension = load_extension(
+        Config(
+            printer,
+            layout=str(layout_file),
+            motion_pulse_fps=30,
+            stationary_heating_interval=0.1,
+            animation_fps=animation_fps,
+        ),
+        NeoPixel,
+    )
+    reactor = printer.reactor
+    printer.ready()
+    printer.heater["target"] = 100
+    reactor.run_timer()
+    assert extension.state.value == "heating"
+    assert reactor.timer.deadline - reactor.time == pytest.approx(
+        0.1 if animation_fps is None else 1 / 30
+    )
+    printer.motion_buffer = 1.0
+    reactor.run_timer()
+    assert reactor.timer.deadline - reactor.time == pytest.approx(1 / 30)
+
+    move = object()
+    printer.event("homing:homing_move_begin", move)
+    reactor.run_timer()
+    assert extension.state.value == "homing"
+    assert reactor.timer.deadline - reactor.time == pytest.approx(
+        1.0 if animation_fps is None else 1 / 30
+    )
+    printer.event("homing:homing_move_end", move)
+
+    printer.job = "printing"
+    printer.print_duration = 1.0
+    reactor.run_timer()
+    assert extension.state.value == "printing"
+    assert reactor.timer.deadline - reactor.time == pytest.approx(1.0)
+
+
 def test_shutdown_discards_pending_output_and_rejects_requests():
     strip = NeoPixel()
     printer = Printer(strip)
@@ -432,7 +504,8 @@ def test_actual_klipper_neopixel_and_webhook_contract(monkeypatch):
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_gantry_levelling_scans_between_probes_and_clears_on_exit(tmp_path, fails):
+@pytest.mark.parametrize("animation_fps", [None, 30])
+def test_gantry_levelling_scans_between_probes_and_clears_on_exit(tmp_path, fails, animation_fps):
     layout = tmp_path / "levelling.toml"
     layout.write_text(
         f'[devices."{DEVICE}"]\npixel_count = 4\n'
@@ -453,10 +526,15 @@ def test_gantry_levelling_scans_between_probes_and_clears_on_exit(tmp_path, fail
         assert extension.get_status(0)["state"] == "gantry-levelling"
         first_frame = strip.calls[-1]
         assert first_frame == ((0.6, 0.24, 0.96, 0), OFF, OFF, OFF)
+        assert printer.reactor.timer.deadline - printer.reactor.time == pytest.approx(
+            1.0 if animation_fps is None else 1 / 30
+        )
         printer.event("homing:homing_move_end", move)
         printer.reactor.run_timer()
         assert extension.get_status(0)["state"] == "gantry-levelling"
         assert strip.calls[-1] != first_frame
+        if animation_fps is not None:
+            assert strip.calls[-1][:2] == ((0.52, 0.20, 0.83, 0), (0.08, 0.03, 0.13, 0))
         if fails:
             raise CommandError("Probe failed")
 
@@ -465,7 +543,13 @@ def test_gantry_levelling_scans_between_probes_and_clears_on_exit(tmp_path, fail
         run_script_from_command=run_qgl,
     )
     extension = load_extension(
-        Config(printer, layout=str(layout), track_gantry_levelling=True), NeoPixel
+        Config(
+            printer,
+            layout=str(layout),
+            track_gantry_levelling=True,
+            animation_fps=animation_fps,
+        ),
+        NeoPixel,
     )
     printer.ready()
     handler = commands["PRISM_QUAD_GANTRY_LEVEL"]

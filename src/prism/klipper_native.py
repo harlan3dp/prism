@@ -8,6 +8,7 @@ from functools import partial
 from math import isfinite
 from pathlib import Path
 
+from prism.effects import Pattern
 from prism.klipper_led import RGBW, neopixel_target, output_frame, read_rgbw
 from prism.layout import DeviceKind, load_layout
 from prism.print_start import ACTIVE_JOBS, PrintStartHandoff
@@ -93,13 +94,22 @@ class PrismLED:
         self.state = State.STARTUP
         self.conditions = {State.STARTUP}
         self.fault = None
+        self.frames_sent = 0
         self.effects = {}
+        self.has_animation = False
         self.last_frames = None
         self.routed = {}
         self.state_started = 0.0
         self.deadline = self.reactor.NEVER
         self.names = tuple(config.getlist("devices"))
         self.interval = config.getfloat("update_interval", 0.5, minval=0.5, maxval=5.0)
+        self.heating_interval = config.getfloat(
+            "stationary_heating_interval", self.interval, minval=0.1, maxval=self.interval
+        )
+        motion_pulse_fps = config.getfloat(
+            "motion_pulse_fps", 1.0 / max(self.interval, MOTION_INTERVAL), minval=0.2, maxval=30.0
+        )
+        animation_fps = config.getfloat("animation_fps", None, minval=0.2, maxval=30.0)
         self.animate = config.getboolean("animate", True)
         self.layout = None
         self.profiles = None
@@ -107,6 +117,14 @@ class PrismLED:
         try:
             if not isfinite(self.interval):
                 raise ValueError("update_interval must be finite")
+            if not isfinite(self.heating_interval):
+                raise ValueError("stationary_heating_interval must be finite")
+            if not isfinite(motion_pulse_fps):
+                raise ValueError("motion_pulse_fps must be finite")
+            self.motion_pulse_interval = 1.0 / motion_pulse_fps
+            if animation_fps is not None and not isfinite(animation_fps):
+                raise ValueError("animation_fps must be finite")
+            self.animation_interval = None if animation_fps is None else 1.0 / animation_fps
             if not 1 <= len(self.names) <= MAX_DEVICES or len(set(self.names)) != len(self.names):
                 raise ValueError(f"select 1 to {MAX_DEVICES} distinct NeoPixel devices")
             for name in self.names:
@@ -243,6 +261,7 @@ class PrismLED:
             "state": self.state.value,
             "conditions": sorted(state.value for state in self.conditions),
             "fault": self.fault,
+            "frames_sent": self.frames_sent,
         }
 
     def _request(self, request):
@@ -289,14 +308,32 @@ class PrismLED:
                 toolhead = status.get("toolhead", {})
                 print_time = toolhead.get("print_time")
                 estimated_print_time = toolhead.get("estimated_print_time")
-                motion_buffered = (
-                    isinstance(print_time, int | float)
+                motion_ahead = (
+                    print_time - estimated_print_time
+                    if isinstance(print_time, int | float)
                     and isinstance(estimated_print_time, int | float)
-                    and print_time - estimated_print_time > MOTION_BUFFER
+                    else None
                 )
-                if self.activity or self.homing_moves or motion_buffered:
-                    interval = max(interval, MOTION_INTERVAL)
                 self._render_and_send(eventtime, status)
+                if self.animation_interval is not None and self.has_animation:
+                    interval = self.animation_interval
+                elif self.activity or self.homing_moves:
+                    interval = max(interval, MOTION_INTERVAL)
+                elif motion_ahead is not None and motion_ahead > MOTION_BUFFER:
+                    interval = (
+                        self.motion_pulse_interval
+                        if self._pulsing()
+                        else max(interval, MOTION_INTERVAL)
+                    )
+                elif (
+                    self.heating_interval < interval
+                    and self.state is State.HEATING
+                    and motion_ahead is not None
+                    and isfinite(motion_ahead)
+                    and motion_ahead <= 0
+                    and self._pulsing()
+                ):
+                    interval = self.heating_interval
         except Exception as error:
             self._disable(error)
             return self.reactor.NEVER
@@ -304,8 +341,19 @@ class PrismLED:
         # A NeoPixel send can yield and permit shutdown while it waits for the MCU.
         if not self._available():
             return self.reactor.NEVER
-        self.deadline = self.reactor.monotonic() + interval
+        now = self.reactor.monotonic()
+        # Include render/send time in the fast cadence. Skip overdue frames instead of catching up.
+        next_frame = eventtime + interval
+        self.deadline = (
+            next_frame if interval < self.interval and next_frame > now else now + interval
+        )
         return self.deadline
+
+    def _pulsing(self):
+        return self.animate and any(
+            effect.pattern is Pattern.PULSE and effect.brightness > 0
+            for effect in self.effects.values()
+        )
 
     def _render_and_send(self, eventtime, status):
         snapshot = to_snapshot(status, self.heater_names)
@@ -344,12 +392,17 @@ class PrismLED:
                     zone.name: resolve_effect(state, zone, self.profiles, animate=self.animate)
                     for zone in self.layout.zones
                 }
+                self.has_animation = self.animate and any(
+                    self.effects[zone.name].is_animated(len(zone.pixels))
+                    for zone in self.layout.zones
+                )
             progress = (snapshot.progress or 0.0) if state is State.PRINTING else None
             frames = render_zones(
                 self.layout,
                 self.effects,
                 eventtime - self.state_started if self.animate else 0.0,
                 progress=progress,
+                smooth_scanner=self.animation_interval is not None,
             )
             if frames != self.last_frames:
                 self.routed = output_frame(self.layout, frames)
@@ -371,6 +424,7 @@ class PrismLED:
             else:
                 continue
             if pixels and output.write(pixels):
+                self.frames_sent += 1
                 return
 
 

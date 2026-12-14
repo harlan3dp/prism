@@ -53,7 +53,9 @@ class Effect:
         )
 
 
-def render(effect: Effect, pixel_count: int, elapsed: float) -> Frame:
+def render(
+    effect: Effect, pixel_count: int, elapsed: float, *, smooth_scanner: bool = False
+) -> Frame:
     """Sample an effect at the given elapsed time in seconds."""
     red, green, blue = effect.colour
     brightness = effect.brightness
@@ -61,12 +63,20 @@ def render(effect: Effect, pixel_count: int, elapsed: float) -> Frame:
         brightness *= 0.2 + 0.8 * (1 + cos(tau * elapsed * effect.speed)) / 2
     colour = (round(red * brightness), round(green * brightness), round(blue * brightness))
     if effect.pattern is Pattern.SCANNER:
-        return scanner_frame(colour, pixel_count, elapsed, SCANNER_STEP_SECONDS / effect.speed)
+        return scanner_frame(
+            colour,
+            pixel_count,
+            elapsed,
+            SCANNER_STEP_SECONDS / effect.speed,
+            smooth=smooth_scanner,
+        )
     return (colour,) * pixel_count
 
 
-def scanner_frame(colour: RGB, pixel_count: int, elapsed: float, step_seconds: float) -> Frame:
-    """Render one lit pixel sweeping back and forth, starting at index zero.
+def scanner_frame(
+    colour: RGB, pixel_count: int, elapsed: float, step_seconds: float, *, smooth: bool = False
+) -> Frame:
+    """Sweep back and forth, optionally blending between neighboring pixels.
 
     Reject negative pixel counts, negative or non-finite elapsed times, and
     non-positive or non-finite step lengths with ValueError. Zero pixels
@@ -87,9 +97,17 @@ def scanner_frame(colour: RGB, pixel_count: int, elapsed: float, step_seconds: f
     # Count complete steps without overflowing a floating-point division.
     elapsed_num, elapsed_den = elapsed.as_integer_ratio()
     step_num, step_den = step_seconds.as_integer_ratio()
-    steps = (elapsed_num * step_den) // (elapsed_den * step_num)
+    divisor = elapsed_den * step_num
+    steps, remainder = divmod(elapsed_num * step_den, divisor)
     end = pixel_count - 1
     offset = steps % (2 * end)
     index = min(offset, 2 * end - offset)
     off = (0, 0, 0)
+    if smooth and remainder:
+        fraction = remainder / divisor
+        target = index + (1 if offset < end else -1)
+        frame = [off] * pixel_count
+        frame[index] = tuple(round(channel * (1 - fraction)) for channel in colour)
+        frame[target] = tuple(round(channel * fraction) for channel in colour)
+        return tuple(frame)
     return (off,) * index + (colour,) + (off,) * (end - index)

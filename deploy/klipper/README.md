@@ -7,10 +7,9 @@ the reactor can delay lighting.
 
 ## Compatibility
 
-The locally available Ender printer backup contained Klipper
-`v0.13.0-608-gf3db41c63`. Its Klipper log reported the same revision. The
-live printer and its Klipper version have yet to be checked. The source
-inspection and driver contract test used this backup.
+The Voron V0 hardware tests used Klipper `v0.13.0-650-gca8230d50-dirty` and
+Python 3.11. CI runs the native driver contract against that Klipper revision's
+public base. Other Klipper revisions need their own compatibility check.
 
 Prism uses `PrinterNeoPixel.led_helper` and the helper's LED mutex, colour
 buffer and update callback. It calls the stock driver's asynchronous-to-motion
@@ -20,7 +19,54 @@ interfaces at ready time and exposes compatibility faults in `prism_led`
 status. These are private Klipper interfaces. Re-run the contract test against
 the target checkout after updating Klipper. [Inspected Klipper LED helper](https://github.com/Klipper3d/klipper/blob/f3db41c637a35c2f1f7da1fe2df7aa3aad2e304d/klippy/extras/led.py) · [Inspected NeoPixel driver](https://github.com/Klipper3d/klipper/blob/f3db41c637a35c2f1f7da1fe2df7aa3aad2e304d/klippy/extras/neopixel.py)
 
-## Install while the printer is idle
+## Managed install while the printer is idle
+
+Run the manager from a clean, committed checkout as the account running
+Klipper. The manager reads local Moonraker status and uses `sudo systemctl`
+for service changes. Keep the native layout and effects profile outside the
+checkout. Verify that the selected chains are free of LED templates, effects,
+and macro writes before you enable native output. Preflight reports overlapping
+configured effects, but macros can construct commands dynamically and still
+need a review.
+
+```bash
+python3 deploy/klipper/manage.py preflight --layout ~/.config/prism/native.toml
+python3 deploy/klipper/manage.py install --layout ~/.config/prism/native.toml
+```
+
+Add `--take-over-service` to both commands if you want the manager to stop
+and disable `prism.service`. This disables the whole standalone lighting
+service, so use it only if that service can give up all its devices. Uninstall
+restores the previous enabled and running state. Use `--animation-fps 30`
+on install to opt into the higher rate. Supply `--effects FILE` to use a
+saved profile. For a nondefault instance, use `--moonraker`,
+`--klipper-service`, and `--state-dir` before the subcommand.
+
+The manager links Klipper to a committed snapshot, writes a separate
+`prism-native.cfg`, and adds its include before Klipper's saved settings.
+It restarts the full Klipper service and checks native status before reporting
+success. The original printer config is saved under
+`~/.local/share/prism/native` by default. The manager leaves an existing
+manual native install in place. Remove that install first if you want the
+manager to own it.
+
+After checking out a newer release, run the managed update while idle.
+Mainsail can fetch the checkout. Run this command afterward to activate it.
+
+```bash
+python3 deploy/klipper/manage.py update
+python3 deploy/klipper/manage.py rollback   # Select the previous native release
+python3 deploy/klipper/manage.py uninstall  # Remove the native include and restore the service state
+```
+
+A failed native startup during install or update triggers restoration of the
+previous configuration or release. Keep the state directory until Klipper is
+ready. If recovery is interrupted, the state file records the config, extra
+and release paths. Restore the backed-up `printer.cfg` or remove the single
+`[include prism-native.cfg]` line if you made other config edits since the
+backup. Restart Klipper while idle before resuming the standalone writer.
+
+## Manual install while the printer is idle
 
 First identify the actual Klipper checkout, Python environment and revision on
 the printer host. The commands below use common paths.
@@ -48,6 +94,9 @@ layout: /home/pi/.config/prism/voron-v2.4.toml
 # effects: /home/pi/.config/prism/effects.json
 # animate: True
 # update_interval: 0.5
+# stationary_heating_interval: 0.1
+# motion_pulse_fps: 30
+# animation_fps: 30
 # track_gantry_levelling: True
 # track_bed_meshing: True
 # purge_macro: PURGE_LINE
@@ -134,10 +183,21 @@ idle to load edits. See [web preview setup](../../WEB_PREVIEW.md).
 The live endpoint works independently of the activity label. [Klipper status reference](https://www.klipper3d.org/Status_Reference.html)
 
 Prism offers at most one changed-chain send per timer tick across all configured
-chains, defaults to a 0.5-second interval, and uses at least one second during
-homing, probing or buffered motion. It skips late ticks and chains whose
-LED mutex is held. The native driver handles byte diffs and its usual MCU
-retry behavior. Prism allows up to eight chains and at most 192 bytes per
+chains. The default interval is 0.5 seconds. Set `stationary_heating_interval:
+0.1` for up to 10 updates per second when heating uses an animated pulse and
+Klipper reports no queued motion. When the toolhead motion buffer exceeds 150
+ms, `motion_pulse_fps` sets the maximum rate for animated pulses, up to 30 FPS.
+The default for buffered motion is at most 1 FPS. Homing and tracked
+operations such as probing use at least one second between updates, regardless
+of the pulse rate setting by default. Set `animation_fps: 30` to use one
+target rate for all animated effects, including heating, homing, and tracked
+levelling. This option takes precedence over the individual animation cadence
+settings and blends between neighboring pixels in scanner effects. Solid
+effects still send a frame only when the colour changes. Prism skips late
+ticks and chains whose LED mutex is held. The `prism_led.frames_sent` status
+counter counts changed frames handed to the native driver, independently of
+Klipper's status refresh interval. The driver handles byte diffs and its
+usual MCU retry behavior. Prism allows up to eight chains and at most 192 bytes per
 chain. That is up to 64 RGB or 48 RGBW pixels per chain. Unchanged frames
 are skipped. A Klipper shutdown or disconnect discards Prism's pending
 frames. A native driver exception disables lighting output and records a
@@ -170,8 +230,14 @@ update followed by exact restoration of all 20 saved RGBW values. With a
 daylight-only layout, setting the bed target to 40 °C from the printer controls
 changed native Prism's state from idle to heating and produced an orange frame.
 Turning the heater off returned the state and colours to idle. These checks
-used Klipper `v0.13.0-650-gca8230d50-dirty`. Native lighting during
-`PRINT_START`, motion, homing and QGL still needs hardware verification.
+used Klipper `v0.13.0-650-gca8230d50-dirty`. The 30 FPS target measured
+28.2 FPS while heating and 25.9 FPS during a separate homing benchmark.
+During the first three minutes of a Benchy print, the solid printing effect
+showed no new stalls, MCU retries, or invalid bytes. A sustained animated
+print and hardware QGL remain open.
+
+See the [release validation checklist](RELEASE_VALIDATION.md) for the
+hardware and installation tests still required before the beta.
 
 To return to the G-code backend, remove or comment out `[prism_led]`,
 restart Klipper while the printer is idle, and re-enable the existing Prism

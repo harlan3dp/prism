@@ -2,7 +2,7 @@
 
 Use a Linux host with systemd, Python 3.11 or later, and Python's `venv` module. The examples assume the checkout is at `~/prism` and Moonraker serves its primary WebSocket on loopback port 7125.
 
-For stock NeoPixels, the [native Klipper extra](klipper/README.md) is an
+For stock NeoPixels, the [managed native Klipper extra](klipper/README.md#managed-install-while-the-printer-is-idle) is an
 opt-in alternative to the G-code service below. Assign each LED chain to one
 writer.
 
@@ -133,6 +133,20 @@ If the printer checkout predates the updater, bootstrap it with `git fetch ~/pri
 To offer updates through Moonraker, add the [update section](moonraker-update.conf) to your Moonraker configuration and add `prism` to the `moonraker.asvc` file in Moonraker's data directory. Match the sample's `path` and `origin` to your checkout. The repository is private, so verify that the account running Moonraker can fetch the repository without a prompt before enabling this integration. Apply Moonraker configuration changes when the printer is idle. [Moonraker Git update configuration](https://moonraker.readthedocs.io/en/stable/configuration/#git-repo-configuration) · [Allowed services](https://moonraker.readthedocs.io/en/stable/configuration/#allowed-services)
 
 The editable install picks up source changes on service restart. The example tracks the development branch. Until Prism has a version tag, some Moonraker frontends may disable their update controls. Use the manual update procedure in that case or if an update changes Python dependencies or package entry points.
+
+For a managed native install, use the [fetch-only native entry](moonraker-native-update.conf)
+in place of the standalone sample. Match its `path` and `origin` to the
+clean checkout used by the native manager. The empty `managed_services` list
+lets Mainsail update that checkout without restarting a printer service.
+The installed native snapshot stays pinned until you run
+`python3 deploy/klipper/manage.py update` while idle.
+See [Moonraker's Git update configuration](https://moonraker.readthedocs.io/en/latest/configuration/#git-repo-configuration).
+
+On hosts where Moonraker manages Klipper, put `--restart-via-moonraker`
+before the manager's install or preflight subcommand to restart Klipper
+through its local service API. The manager remembers this option for updates,
+rollbacks, and uninstall. Taking ownership from an enabled standalone Prism
+service still uses systemd to disable that service at boot.
 
 ## Remove the service
 
