@@ -27,20 +27,29 @@ run. Use the production configuration for the printer being tested.
 - The paired V0 run with a sustained printing pulse was canceled before
   printing to retain the solid-white printing profile. Sustained animation
   during extrusion remains outside the verified hardware coverage.
+- On the idle Voron 2.4, the native manager passed preflight and installed
+  from a fresh checkout at `a8845a7`. Through Moonraker it restarted Klipper
+  for install, activated a second committed snapshot, rolled back to
+  `a8845a7`, and uninstalled. The pre-install config was restored byte for
+  byte. This trial used a host without the standalone Prism service.
+- An isolated Moonraker instance on the 2.4 updated a clean checkout
+  through the same client-update API used by Mainsail. The native updater
+  registered no managed services, so fetching code is independent of
+  activating a native snapshot.
 
 ## Before the beta
 
-1. On a fresh test checkout, follow the [managed install guide](README.md).
-   Exercise preflight, install, a restart and a host reboot. Verify that
-   Klipper starts and exactly one writer owns the selected chains. Update to
-   another commit, roll back, and uninstall. Confirm that the original
-   standalone service state and unrelated printer configuration survive.
-   Record the result of using Mainsail to fetch code separately from staging
-   the managed native snapshot.
+1. On a printer with the standalone Prism service enabled, repeat the
+   [managed install lifecycle](README.md) using service takeover. Reboot
+   after activation and confirm exactly one writer owns the selected
+   chains. Verify uninstall restores the original service state and
+   unrelated printer config. Exercise the fetch-only Moonraker entry
+   from Mainsail against the actual release checkout.
 2. For beta configurations that include an animation during extrusion,
    print the same known-good G-code twice on the V0. Use the recorded solid
-   printing scene as the baseline if the conditions match. In the second run, use a temporary
-   `printing` pulse for the daylight zone and set `animation_fps: 30`.
+   printing scene as the baseline if the conditions match. In the second
+   run, use a temporary `printing` pulse for the daylight zone and set
+   `animation_fps: 30`.
    Keep material, profile, ambient conditions, and LED layout the same.
    Restore the profile after the run. Watch both jobs from before homing
    through completion, including one matched pause/resume if practical.

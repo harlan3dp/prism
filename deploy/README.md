@@ -134,10 +134,13 @@ To offer updates through Moonraker, add the [update section](moonraker-update.co
 
 The editable install picks up source changes on service restart. The example tracks the development branch. Until Prism has a version tag, some Moonraker frontends may disable their update controls. Use the manual update procedure in that case or if an update changes Python dependencies or package entry points.
 
-For a managed native install, use Mainsail to fetch the source only if your
-Moonraker update entry leaves the standalone Prism service disabled. The
-managed native snapshot stays pinned until you run
+For a managed native install, use the [fetch-only native entry](moonraker-native-update.conf)
+in place of the standalone sample. Match its `path` and `origin` to the
+clean checkout used by the native manager. The empty `managed_services` list
+lets Mainsail update that checkout without restarting a printer service.
+The installed native snapshot stays pinned until you run
 `python3 deploy/klipper/manage.py update` while idle.
+See [Moonraker's Git update configuration](https://moonraker.readthedocs.io/en/latest/configuration/#git-repo-configuration).
 
 On hosts where Moonraker manages Klipper, put `--restart-via-moonraker`
 before the manager's install or preflight subcommand to restart Klipper
